@@ -86,6 +86,10 @@ _Avoid_: transliteration (the act), romanized title, english title (the archive'
 The in-browser video surface and its mpv-style keyboard bindings. Captures keys only while focused.
 _Avoid_: viewer, video element, mpv (which is the reference, not the thing)
 
+**Playback session**:
+What keeps a Video playing in a Player, the same on the desktop and the TV: which Copy plays and from where, moving on to the next Copy when one is lost or will not play, retrying while a server cannot be reached, a Live stream and its quality, the playing Copy's Keyframe index, and writing the Resume position. The Player is what is seen and pressed; the Playback session is what plays. A Playlist is not part of it: the Playlist decides which Video or Entry comes next, the Playback session plays it.
+_Avoid_: engine, controller, playback controller, session (bare: that is a Member's sign-in)
+
 **Keyframe seek**:
 A seek that lands on the playing Copy's nearest keyframe (from its Keyframe index) so the browser decodes one frame; what the timeline bar and the plain arrow keys do. The opposite is an exact seek (Shift-arrows, frame step, Chapters, Resume).
 _Avoid_: fast seek, coarse seek, snap (as the noun)

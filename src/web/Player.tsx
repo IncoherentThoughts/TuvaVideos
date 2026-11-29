@@ -10,6 +10,9 @@ import { attachLive, type LiveSource } from "./hlsPlay";
 import { QualityPicker } from "./QualityPicker";
 import { preferredCopies } from "../server/ranking";
 import { awaitCopy } from "../shared/prepare";
+import { PlaybackSession, type PlaybackPhase, type PlaybackState } from "../shared/playback/session";
+import { WEB_SETTINGS } from "../shared/playback/ports";
+import { webPlaybackServer } from "./playbackServer";
 import { dispatchKey, type PlayerAction } from "../shared/keymap";
 import {
   AB_OFF, FALLBACK_FPS, abInside, chapterAtTime, chapterLoopSpan, abLoopTarget, abToggle, chapterStepTarget, clampTime, fmtClock, frameNumber, frameStepTarget, keyframeSeekTarget, speedBy, storedLoop, volumeBy, type AbLoop,
@@ -48,7 +51,7 @@ export interface PlayerCtl {
   setChapterLoop(id: string | null): void;
 }
 
-type Phase = "loading" | "preparing" | "ready" | "unavailable" | "failed" | "homedown";
+type Phase = PlaybackPhase;
 
 interface Props {
   video: VideoDto;
@@ -166,13 +169,20 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const vid = useRef<HTMLVideoElement>(null);
 
   // ---- what is on screen ----
-  const [phase, setPhase] = useState<Phase>("loading");
+  // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
+  const [ps, setPs] = useState<PlaybackState>({ phase: "loading", copyId: null, shownId: null, keyframes: null });
+  const [session] = useState(() => {
+    const s = new PlaybackSession({ server: webPlaybackServer, settings: WEB_SETTINGS });
+    s.subscribe(setPs);
+    return s;
+  });
+  const phase = ps.phase;
+  const copyId = ps.shownId;
   const phaseRef = useRef<Phase>("loading");
   phaseRef.current = phase;
   const [retrying, setRetrying] = useState(false);
   const [homeName, setHomeName] = useState<string | null>(null);
   const [prep, setPrep] = useState<number | null>(null);
-  const [copyId, setCopyId] = useState<number | null>(null);
   const [quality, setQuality] = useState<LiveQuality>("orig"); // Original on every play, never remembered (home-server-spec 7.1)
   const [time, setTime] = useState(0);
   const [bufEnd, setBufEnd] = useState(0);
@@ -204,28 +214,22 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const PL = useRef({ playlist, entry, next: onPlaylistNext, widen: onPlaylistWiden });
   PL.current = { playlist, entry, next: onPlaylistNext, widen: onPlaylistWiden };
   const R = useRef({
-    copyId: null as number | null,
     quality: "orig" as LiveQuality, // below Original the Copy plays as a Live stream
     live: null as LiveSource | null, // hls.js (or the native player) on a Live stream
-    token: 0, // bumped by every load and on unmount; a stale async load stops when it sees a newer one
-    started: false, // metadata loaded and the start position applied: only then may Resume be written
     resumeOn: true, // false while no Copy plays, so the Resume position is kept as it was
     viewed: false, // a view is counted when playback first starts on a Now playing visit, and again on each loop back from the end (spec 2.3)
-    pending: { at: 0, play: true },
     failed: new Set<number>(),
     retries: new Map<number, number>(),
     lastPos: 0,
     known: video.resumeS as number | null, // the Resume position as this player last read or wrote it
     wroteAt: 0,
     hold: 0, // position kept while "Copy unavailable"
-    keyframes: null as number[] | null, // the playing Copy's keyframe index, once fetched
     seekTarget: null as number | null, // the last requested seek while it is in flight or queued: held keys step from it
     wasPlaying: true,
     ab: (storedLoop(video.loop) ?? AB_OFF) as AbLoop,
     abArmed: false, // the playhead has been inside the A-B loop since the last user seek: reaching B jumps back to A
     cl: AB_OFF as AbLoop, // the Chapter loop's span, as an A-B pair; it applies only while the A-B loop does not
     clArmed: false, // as abArmed, for the Chapter loop
-    phase: "loading" as Phase,
     osdN: 0,
     osdTimer: 0 as unknown as ReturnType<typeof setTimeout>,
     flashTimer: 0 as unknown as ReturnType<typeof setTimeout>,
@@ -242,8 +246,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     if (v) v.currentTime = t;
   }));
   R.current.ab = ab;
-  R.current.phase = phase;
-  R.current.copyId = copyId;
 
   const copies = useMemo(() => playable(video), [video]);
   const copy = copies.find((c) => c.id === copyId) ?? null;
@@ -277,11 +279,11 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // ---- Resume (spec 4.3) ----
   const writeResume = (beacon = false) => {
     const r = R.current;
-    if (!r.started || !r.resumeOn || !owner.current.mayWrite) return;
+    if (!session.started || !r.resumeOn || !owner.current.mayWrite) return;
     const v = vid.current;
     const pos = v && v.readyState > 0 ? v.currentTime : r.lastPos;
     const url = `/api/videos/${V.current.id}/resume`;
-    const body = JSON.stringify({ resumeS: pos, copyId: r.copyId != null && r.copyId < 0 ? null : r.copyId });
+    const body = JSON.stringify({ resumeS: pos, copyId: session.copyId != null && session.copyId < 0 ? null : session.copyId });
     clock.current.wrote(Date.now());
     r.known = storedResume(pos, duration);
     r.wroteAt = Date.now();
@@ -292,19 +294,18 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   };
 
   // ---- loading a Copy ----
-  const attach = (id: number, at: number, play: boolean) => {
+  /** Attach Copy `id` under `token` (from `session.begin` in loadCopy): play/pause waits for its metadata. */
+  const attach = (id: number, at: number, play: boolean, token: number) => {
     const v = vid.current;
     if (!v) return;
     const r = R.current;
-    r.pending = { at, play };
-    r.started = false;
-    r.keyframes = null;
+    if (session.attach({ copyId: id, at, play }, token) == null) return;
     r.seekTarget = null;
     throttle.current.reset();
     dropLive();
     if (r.quality === "orig") {
-      v.src = routes(id).file;
-      v.load();
+      // the session asks for the Keyframe index, polling while the Copy is indexed
+      session.load(token, { src: routes(id).file, keyframes: "poll" });
       return;
     }
     // a Live stream (home-server-spec 7.2): seeks snap to segment starts, where every segment begins on a keyframe
@@ -314,9 +315,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       say("This browser plays no Live stream: back to Original", 3000);
       r.quality = "orig";
       setQuality("orig");
-      return attach(id, at, play);
+      return attach(id, at, play, token);
     }
-    r.keyframes = liveSegmentStarts(playable(V.current).find((c) => c.id === id)?.durationS ?? V.current.durationS);
+    session.load(token, { keyframes: liveSegmentStarts(playable(V.current).find((c) => c.id === id)?.durationS ?? V.current.durationS) });
   };
 
   /** Lets go of a Live stream's hls.js before the element gets another source or none. */
@@ -333,7 +334,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const homeDropped = async (id: number, pos: number, play: boolean): Promise<boolean> => {
     const st = await api.pingHome().catch(() => null);
     if (st?.server) setHomeName(st.server);
-    if (R.current.copyId !== id) return true;
+    if (session.copyId !== id) return true;
     if (st?.connected) return false;
     if (homeDropAction(playable(V.current), id, R.current.failed, false) === "failover") {
       lose(id, false, pos, play);
@@ -347,11 +348,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     const r = R.current;
     const v = vid.current;
     writeResume(); // goes to the outbox while the Home Server is away (home-server-spec 6.1)
-    r.token++;
+    session.stop(); // WEB_SETTINGS: the Copy id stays, so Retry reloads it
     r.hold = pos;
     r.wasPlaying = play;
     r.resumeOn = false;
-    r.started = false;
     dropLive();
     if (v) {
       v.pause();
@@ -360,18 +360,18 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     }
     setPaused(true);
     setBuffering(false);
-    setPhase("homedown");
+    session.show("homedown");
   };
 
   /** Retry on the "Home Server unreachable" overlay: ask again, and load the same Copy at the kept place when it answers. */
   const retryHome = async () => {
     const r = R.current;
-    const id = r.copyId;
+    const id = session.copyId;
     if (id == null || retrying) return;
     setRetrying(true);
     const st = await api.pingHome().catch(() => null);
     setRetrying(false);
-    if (R.current.copyId !== id || phaseRef.current !== "homedown") return;
+    if (session.copyId !== id || phaseRef.current !== "homedown") return;
     if (!st?.connected) return say("Home Server unreachable", 2200);
     r.resumeOn = resumeAllowed(!!PL.current.playlist);
     void loadCopy(id, r.hold, r.wasPlaying);
@@ -381,13 +381,13 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const onLiveError = async (id: number, q: LiveQuality) => {
     const r = R.current;
     const v = vid.current;
-    if (r.copyId !== id || r.quality !== q || !v) return;
-    const pos = r.started ? v.currentTime : r.pending.at;
-    const play = r.started ? !v.paused : r.pending.play;
+    if (session.copyId !== id || r.quality !== q || !v) return;
+    const pos = session.started ? v.currentTime : session.pending.at;
+    const play = session.started ? !v.paused : session.pending.play;
     if (id < 0 && (await homeDropped(id, pos, play))) return;
     const res = await fetch(liveOf(id, q)).catch(() => null);
     const holders = res ? readBusy(res.status, await res.json().catch(() => null)) : null;
-    if (R.current.copyId !== id || R.current.quality !== q) return;
+    if (session.copyId !== id || R.current.quality !== q) return;
     say(holders ? `${busyMessage(holders, serverOf(id))}: back to Original` : `The ${qualityLabel(q)} Live stream stopped: back to Original`, 5000);
     r.quality = "orig";
     setQuality("orig");
@@ -397,12 +397,12 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   /** The quality pick (home-server-spec 7.1): for this play only. A busy server is asked first, so the play goes on as it was. */
   const pickQuality = async (q: LiveQuality) => {
     const r = R.current;
-    const id = r.copyId;
+    const id = session.copyId;
     const v = vid.current;
     if (id == null || !v || q === r.quality) return;
     if (q !== "orig") {
       const res = await fetch(liveOf(id, q)).catch(() => null);
-      if (R.current.copyId !== id) return;
+      if (session.copyId !== id) return;
       const body = res && !res.ok ? await res.json().catch(() => null) : null;
       void (res?.ok ? res.body?.cancel() : null);
       const holders = res ? readBusy(res.status, body) : null;
@@ -410,7 +410,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       if (!res?.ok) return say(`${qualityLabel(q)} is not available: ${(body as { error?: string } | null)?.error ?? "no answer"}`, 3000);
     }
     const pos = v.readyState > 0 ? v.currentTime : r.lastPos;
-    const play = r.started ? !v.paused : r.pending.play;
+    const play = session.started ? !v.paused : session.pending.play;
     writeResume();
     r.quality = q;
     setQuality(q);
@@ -418,27 +418,14 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     void loadCopy(id, pos, play);
   };
 
-  /** The Copy's keyframe index (spec 4.1): asked for on load; a Copy being indexed is polled, one that cannot be is left exact. */
-  const fetchKeyframes = async (id: number, token: number) => {
-    for (let tries = 0; tries < 60; tries++) {
-      const st = await api.keyframes(routes(id).keyframes).catch(() => null);
-      if (token !== R.current.token || !st || st.state === "none") return;
-      if (st.state === "ready") {
-        R.current.keyframes = st.keyframes;
-        return;
-      }
-      await sleep(3000);
-    }
-  };
-
   /** Waits out a "preparing" Fallback (spec 3.4): the overlay shows while `awaitCopy` polls. */
   const prepare = async (id: number, token: number): Promise<boolean> => {
     const res = await awaitCopy(id < 0 ? { id, homeId: -id } : id, {
       fetch: (url, init) => fetch(url, init),
       sleep,
-      cancelled: () => token !== R.current.token,
+      cancelled: () => !session.isCurrent(token),
       onProgress: (p) => {
-        setPhase("preparing");
+        session.show("preparing");
         setPrep(p);
       },
     });
@@ -447,12 +434,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   const loadCopy = async (id: number, at: number, play: boolean, forcePrepare = false) => {
     const r = R.current;
-    const token = ++r.token;
-    r.copyId = id;
+    const token = session.begin(id); // the Copy is named and "loading" now; it attaches once any Fallback is ready
     r.wasPlaying = play;
     r.resumeOn = resumeAllowed(!!PL.current.playlist); // inside a Playlist no Resume position is ever written (spec 4.8)
-    setCopyId(id);
-    setPhase("loading");
     setPrep(null);
     const c = playable(V.current).find((x) => x.id === id);
     // another Copy keeps the picked quality when it offers it, else plays at Original
@@ -463,11 +447,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     // a Live stream is made from the file itself: no Fallback to wait for
     if (r.quality === "orig" && (forcePrepare || (c && needsPrepare(c)))) {
       const ok = await prepare(id, token);
-      if (token !== r.token) return;
+      if (!session.isCurrent(token)) return;
       if (!ok) return void lose(id, true, at, play);
     }
-    attach(id, at, play);
-    if (r.quality === "orig") void fetchKeyframes(id, token);
+    attach(id, at, play, token);
   };
 
   /** The playing Copy is gone (Root unmounted) or broken: next Available Copy at the same timestamp, else "Copy unavailable". */
@@ -485,11 +468,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       return;
     }
     // none left: keep the Resume position, show the overlay
-    r.token++;
+    session.stop(); // WEB_SETTINGS: the Copy id stays
     r.hold = pos;
     r.wasPlaying = wasPlaying;
     r.resumeOn = false;
-    r.started = false;
     dropLive();
     if (v) {
       v.pause();
@@ -497,7 +479,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       v.load();
     }
     setPaused(true);
-    setPhase(markFailed ? "failed" : "unavailable");
+    session.show(markFailed ? "failed" : "unavailable");
   };
 
   const pickCopy = (id: number) => {
@@ -512,17 +494,18 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // open: pick the Preferred Copy and start at ?t= or the Resume position
   useEffect(() => {
     const r = R.current;
+    session.setElement(vid.current); // the session listens for the metadata (the other media events are set up below)
     const c = bestCopy(copies);
     if (!c) {
       r.resumeOn = false;
       r.hold = startPosition({ t: startT, resumeS: video.resumeS, durationS: video.durationS });
-      setPhase("unavailable");
+      session.show("unavailable");
     } else {
       void loadCopy(c.id, openAt({ t: startT, resumeS: video.resumeS, durationS: c.durationS ?? video.durationS }, !!PL.current.playlist), true);
     }
     refocus();
     return () => {
-      r.token++;
+      session.close(); // stale loads and the Keyframe poll stop; the Resume write below still sees the last Copy
       clearTimeout(r.osdTimer);
       clearTimeout(r.flashTimer);
       clearTimeout(r.seekWrite);
@@ -541,7 +524,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   useEffect(() => {
     const r = R.current;
     const v = vid.current;
-    if (!r.started || !r.resumeOn || !v) return;
+    if (!session.started || !r.resumeOn || !v) return;
     const to = adoptResume({ stored: video.resumeS, known: r.known, paused: v.paused, now: Date.now(), wroteAt: r.wroteAt });
     if (to == null) return;
     r.known = to;
@@ -552,7 +535,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   // a Playlist starting (or ending) under a playing Video: no Resume writes from now on (spec 4.8)
   useEffect(() => {
-    if (R.current.started) R.current.resumeOn = resumeAllowed(!!playlist);
+    if (session.started) R.current.resumeOn = resumeAllowed(!!playlist);
   }, [!!playlist]);
 
   // `?t=` changed while this Video is open (a Chapter row or result for the same Video): seek there
@@ -562,7 +545,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       r.firstT = false;
       return;
     }
-    if (startT != null && r.started) {
+    if (startT != null && session.started) {
       seekTo(startT, "exact", undefined, false, true);
       owner.current.produced(); // the user picked that time: it is written
     }
@@ -591,7 +574,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       void api.pingHome().then((st) => {
         if (st.server) setHomeName(st.server);
         const r = R.current;
-        if (st.connected || r.copyId !== id || phaseRef.current === "homedown") return;
+        if (st.connected || session.copyId !== id || phaseRef.current === "homedown") return;
         const v = vid.current;
         if (!v) return;
         const pos = v.readyState > 0 ? v.currentTime : r.lastPos;
@@ -616,7 +599,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     let c = clampTime(t, dur);
     const pl = PL.current;
     if (!internal && pl.playlist && pl.entry && seekWidens(pl.entry, c)) pl.widen?.(); // past the Chapter Entry's end: it is a Video Entry now
-    if (mode === "keyframe" && R.current.keyframes) c = clampTime(keyframeSeekTarget(c, R.current.keyframes, from), dur);
+    if (mode === "keyframe" && session.keyframes) c = clampTime(keyframeSeekTarget(c, session.keyframes, from), dur);
     R.current.seekTarget = c;
     if (!internal) {
       owner.current.produced(); // the user's seek: written
@@ -668,26 +651,25 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     const v = vid.current!;
     const r = R.current;
     const on = (ev: string, f: (e: Event) => void) => v.addEventListener(ev, f);
-    on("loadedmetadata", () => {
-      const { at, play } = r.pending;
-      v.volume = audio.volume;
-      v.muted = audio.muted;
-      v.defaultPlaybackRate = v.playbackRate = rateRef.current;
-      if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
-      if (at > 0) v.currentTime = clampTime(at, v.duration);
-      r.started = true;
-      r.resumeOn = resumeAllowed(!!PL.current.playlist);
-      r.lastPos = at;
-      setTime(at);
-      setPhase("ready");
-      setBuffering(false);
-      if (play) {
-        v.play().catch(() => {
-          setPaused(true);
-          say("Press space to play", 3000);
-        });
-      }
-    });
+    // the Copy's metadata: the session applies the start position, goes "ready" and plays (or not) as pending said
+    session.hooks = {
+      prime: () => {
+        v.volume = audio.volume;
+        v.muted = audio.muted;
+        v.defaultPlaybackRate = v.playbackRate = rateRef.current;
+        if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+      },
+      started: ({ at }) => {
+        r.resumeOn = resumeAllowed(!!PL.current.playlist);
+        r.lastPos = at;
+        setTime(at);
+        setBuffering(false);
+      },
+      playRefused: () => {
+        setPaused(true);
+        say("Press space to play", 3000);
+      },
+    };
     on("play", () => {
       owner.current.produced();
       setPaused(false);
@@ -705,13 +687,13 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     on("pause", () => {
       setPaused(v.paused);
       clock.current.stopped();
-      if (r.started) {
+      if (session.started) {
         r.lastPos = v.currentTime;
         writeResume();
       }
       setTime(v.currentTime);
     });
-    on("waiting", () => r.started && setBuffering(true));
+    on("waiting", () => session.started && setBuffering(true));
     on("canplay", () => setBuffering(false));
     on("seeked", () => {
       throttle.current.landed();
@@ -757,7 +739,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     // the background keeps playing audio, and rAF stops there, which would silently stop Resume writes and the loop.
     let lastUi = 0;
     const tick = () => {
-      if (!r.started) return;
+      if (!session.started) return;
       const t = v.currentTime;
       r.lastPos = t;
       if (!v.paused) {
@@ -821,15 +803,15 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   /** The element failed: ask the server why. A Fallback still being made is "preparing"; a gone Copy fails over. */
   const onMediaError = async () => {
     const r = R.current;
-    const id = r.copyId;
+    const id = session.copyId;
     const v = vid.current;
     if (id == null || !v || !v.getAttribute("src")) return;
     if (r.quality !== "orig") return void onLiveError(id, r.quality); // a native Live stream fails through the element
-    const pos = r.started ? v.currentTime : r.pending.at;
-    const play = r.started ? !v.paused : r.pending.play;
+    const pos = session.started ? v.currentTime : session.pending.at;
+    const play = session.started ? !v.paused : session.pending.play;
     if (id < 0 && (await homeDropped(id, pos, play))) return;
     const res = await fetch(routes(id).file, { headers: { range: "bytes=0-0" } }).catch(() => null);
-    if (R.current.copyId !== id) return;
+    if (session.copyId !== id) return;
     void res?.body?.cancel();
     if (res && res.status === 503) {
       const body = (await fetch(routes(id).info).then((x) => x.json()).catch(() => null)) as CopyDto | null;
@@ -838,7 +820,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       if (tries < 2) {
         r.retries.set(id, tries + 1);
         await sleep(1500);
-        if (R.current.copyId === id) void loadCopy(id, pos, play);
+        if (session.copyId === id) void loadCopy(id, pos, play);
         return;
       }
     }
@@ -848,7 +830,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // ---- actions ----
   const togglePause = () => {
     const v = vid.current;
-    if (!v || !R.current.started) return;
+    if (!v || !session.started) return;
     if (v.paused) void v.play().catch(() => {});
     else v.pause();
   };

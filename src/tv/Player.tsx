@@ -24,6 +24,9 @@ import { useKeyHandler } from "./input"
 import { lyricsView, nextScript, noLyricsReason, songTarget } from "./lyrics"
 import { openTag } from "./open"
 import { onPlayError } from "./playRetry"
+import { tvPlaybackServer } from "./playbackServer"
+import { PlaybackSession, type PlaybackState } from "../shared/playback/session"
+import { TV_SETTINGS } from "../shared/playback/ports"
 import { holdScreenSaver } from "./screenSaver"
 import { OSD_FADE_MS, chapterLine, nextUp, osdVisible, pct } from "./osd"
 import { LyricsColumn, PlList, type ListRow, type LyricsCtl } from "./PlayerParts"
@@ -57,7 +60,6 @@ async function songFor(id: string): Promise<SongDto | null> {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
-type Phase = "loading" | "ready" | "unavailable" | "failed" | "remux"
 
 export interface PlayerProps {
   videoId: string
@@ -82,8 +84,15 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     return r
   })
   const [chapters, setChapters] = useState<ChapterDto[]>([])
-  const [copyId, setCopyId] = useState<number | null>(null)
-  const [phase, setPhase] = useState<Phase>("loading")
+  // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
+  const [ps, setPs] = useState<PlaybackState>({ phase: "loading", copyId: null, shownId: null, keyframes: null })
+  const [session] = useState(() => {
+    const s = new PlaybackSession({ server: tvPlaybackServer, settings: TV_SETTINGS })
+    s.subscribe(setPs)
+    return s
+  })
+  const phase = ps.phase
+  const copyId = ps.shownId
   const [failedCopy, setFailedCopy] = useState<CopyDto | null>(null)
   const [busyText, setBusyText] = useState<string | null>(null) // the server's two Live streams are taken
   const [quality, setQualityState] = useState<LiveQuality>("orig") // Original on every play, never remembered (home-server-spec 7.1)
@@ -110,10 +119,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
 
   // ---- mutable state that handlers read ----
   const R = useRef({
-    started: false, // metadata loaded and the start position applied: only then may Resume be written
     viewed: false, // one view per Player visit, the first time playback starts (spec 2.5)
-    pending: { at: 0, play: true, announce: false },
-    keyframes: null as number[] | null, // the playing Copy's keyframe index, once fetched
     seekTarget: null as number | null, // the last requested seek while in flight or queued: held keys step from it
     ramp: null as SeekRamp | null,
     flatAt: null as number | null, // the last MediaRewind/FastForward step: a held one steps at the hold pace
@@ -126,8 +132,6 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     known: null as number | null, // the Resume position as this Player last read or wrote it
     wroteAt: 0,
     hold: 0, // position kept while "Copy unavailable"
-    token: 0, // bumped by every load and on unmount: a stale keyframe poll stops when it sees a newer one
-    copyId: null as number | null,
     audio: null as Promise<AudioState | null> | null,
     audioStarted: false,
     audioOff: false,
@@ -237,55 +241,37 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // ---- Resume (spec 2.5) ----
   const writeResume = () => {
     const r = R.current
-    if (!r.started || !resumeAllowed(!!PL.current) || !S.current.video || !owner.current.mayWrite) return
+    if (!session.started || !resumeAllowed(!!PL.current) || !S.current.video || !owner.current.mayWrite) return
     const v = vid.current
     const pos = v && v.readyState > 0 ? v.currentTime : r.lastPos
     clock.current.wrote(Date.now())
     r.known = storedResume(pos, S.current.duration)
     r.wroteAt = Date.now()
-    writes.resume(videoId, r.known, r.copyId)
+    writes.resume(videoId, r.known, session.copyId)
   }
 
   // ---- loading a Copy ----
-  const fetchKeyframes = async (id: number, token: number) => {
-    for (let tries = 0; tries < 60; tries++) {
-      const st = await api.keyframes(id).catch(() => null)
-      if (token !== R.current.token || !st || st.state === "none") return
-      if (st.state === "ready") {
-        R.current.keyframes = st.keyframes
-        return
-      }
-      await sleep(3000) // indexing (202): exact seeks until it arrives
-    }
-  }
-
   const attach = (c: CopyDto, at: number, play: boolean, announce = false) => {
     const v = vid.current
     if (!v) return
     const r = R.current
-    r.pending = { at, play, announce }
-    r.started = false
-    r.keyframes = null
     r.seekTarget = null
-    r.copyId = c.id
-    const token = ++r.token
     throttle.current.reset()
-    setCopyId(c.id)
-    setPhase("loading")
     setNeedsEnter(false)
     setBusyText(null)
     const q = keepQuality(Q.current, c.width, c.height) // another Copy keeps the pick when it offers it
     if (q !== Q.current) setQuality(q)
     if (!playsLive(c, q)) {
-      v.src = url(c.url)
-      v.load()
-      void fetchKeyframes(c.id, token)
+      // the session polls the Keyframe index while the Copy is indexed (202): exact seeks until it arrives
+      session.attach({ copyId: c.id, at, play, announce, src: url(c.url), keyframes: "poll" })
       return
     }
+    const token = session.attach({ copyId: c.id, at, play, announce })
+    if (token == null) return
     // a Live stream (home-server-spec 7.1): ask for its playlist first, so a busy server is said, not a broken Copy;
     // seeks snap to segment starts, where every segment begins with a keyframe
     void api.liveBusy(liveUrl(c.id, q)).then((holders) => {
-      if (token !== R.current.token) return
+      if (!session.isCurrent(token)) return
       if (holders && q !== "orig" && c.tv.order !== "live") {
         // a picked quality the server cannot make: the Copy plays as it is
         say(`${busyMessage(holders)}: back to Original`, 4000)
@@ -294,13 +280,11 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       }
       if (holders) {
         r.hold = at
-        r.copyId = null
+        session.release()
         setBusyText(busyMessage(holders))
-        return setPhase("remux")
+        return session.show("busy")
       }
-      r.keyframes = liveSegmentStarts(c.durationS)
-      v.src = url(liveUrl(c.id, q))
-      v.load()
+      session.load(token, { keyframes: liveSegmentStarts(c.durationS), src: url(liveUrl(c.id, q)) })
     })
   }
 
@@ -319,10 +303,8 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       attach(n.copy, pos, wasPlaying)
       return
     }
-    r.token++
+    session.stop() // TV_SETTINGS.releaseCopyOnStop: the Copy id goes too
     r.hold = pos
-    r.started = false
-    r.copyId = null
     if (v) {
       v.pause()
       v.removeAttribute("src")
@@ -330,7 +312,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     }
     setPaused(true)
     setFailedCopy(markFailed ? (S.current.copies.find((c) => c.id === id) ?? null) : null)
-    setPhase(n ? "remux" : markFailed ? "failed" : "unavailable")
+    session.show(n ? "busy" : markFailed ? "failed" : "unavailable")
   }
 
   const pickCopy = (index: number) => {
@@ -347,20 +329,20 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   /** The quality list's row `index` (home-server-spec 7.1): a busy server is asked first, so the play goes on as it was. */
   const pickQuality = async (index: number) => {
     const r = R.current
-    const c = S.current.copies.find((x) => x.id === r.copyId)
+    const c = S.current.copies.find((x) => x.id === session.copyId)
     const v = vid.current
     const q = c ? qualityOptions(c.width, c.height)[index] : undefined
     if (!c || !v || !q || q === Q.current) return
     if (playsLive(c, q)) {
       const holders = await api.liveBusy(liveUrl(c.id, q))
-      if (r.copyId !== c.id) return
+      if (session.copyId !== c.id) return
       if (holders) return say(busyMessage(holders), 4000)
     }
     const pos = v.readyState > 0 ? v.currentTime : r.lastPos
     writeResume()
     setQuality(q)
     say(`Quality: ${qualityLabel(q)}`)
-    attach(c, pos, !v.paused || !r.started)
+    attach(c, pos, !v.paused || !session.started)
   }
 
   // ---- seeking (spec 3.3) ----
@@ -373,7 +355,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const rg = S.current.range
     if (!internal && PL.current && rg && seekWidens(rg, c)) commitPl(widenToVideo(PL.current)) // past the Chapter Entry's end: a Video Entry now
     if (!internal) owner.current.produced() // the user's seek: written
-    if (mode === "keyframe" && R.current.keyframes) c = clampTime(keyframeSeekTarget(c, R.current.keyframes, from), dur)
+    if (mode === "keyframe" && session.keyframes) c = clampTime(keyframeSeekTarget(c, session.keyframes, from), dur)
     R.current.seekTarget = c
     throttle.current.request(c, throttled)
     setT(c)
@@ -381,7 +363,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   /** `held`: an auto-repeat of the key (input.ts), which keeps the rung and the hold pace instead of climbing (spec 6.3). */
   const seekBy = (dir: 1 | -1, kind: "ramp" | "flat", held = false) => {
     const v = vid.current
-    if (!v || !R.current.started) return
+    if (!v || !session.started) return
     const now = performance.now()
     let stepS = REW_FF_S
     if (kind === "ramp") {
@@ -400,7 +382,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
 
   const toggle = () => {
     const v = vid.current
-    if (!v || !R.current.started) return
+    if (!v || !session.started) return
     if (v.paused) void v.play().catch(() => setNeedsEnter(true))
     else v.pause()
   }
@@ -552,21 +534,21 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   })
 
   // ---- media event handlers (re-assigned each render; the listeners below call through E) ----
-  E.current.onMeta = () => {
-    const v = vid.current!
-    const r = R.current
-    const { at, play, announce } = r.pending
-    if (muted()) v.muted = true
-    if (at > 0) v.currentTime = clampTime(at, v.duration)
-    r.netTries = 0
-    r.outageTries = 0
-    setReconnecting(false)
-    r.started = true
-    r.lastPos = at
-    setT(at)
-    setPhase("ready")
-    if (announce) say(`Resuming at ${fmtClock(at)}`)
-    if (play) v.play().catch(() => setNeedsEnter(true))
+  // the Copy's metadata: the session applies the start position, goes "ready" and plays (or not) as pending said
+  session.hooks = {
+    prime: () => {
+      if (muted()) vid.current!.muted = true
+    },
+    started: ({ at, announce }) => {
+      const r = R.current
+      r.netTries = 0
+      r.outageTries = 0
+      setReconnecting(false)
+      r.lastPos = at
+      setT(at)
+      if (announce) say(`Resuming at ${fmtClock(at)}`)
+    },
+    playRefused: () => setNeedsEnter(true),
   }
   E.current.onPlay = () => {
     const v = vid.current!
@@ -585,7 +567,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
         if (res.tainted) {
           // the context captured this element and then failed: its sound cannot be given back, so a new element plays instead
           r.audioOff = true
-          r.pending = { at: v.currentTime, play: !v.paused, announce: false }
+          session.setPending({ at: v.currentTime, play: !v.paused, announce: false })
           setGen((g) => g + 1)
         }
       })()
@@ -602,7 +584,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const v = vid.current!
     setPaused(true)
     clock.current.stopped()
-    if (R.current.started) {
+    if (session.started) {
       R.current.lastPos = v.currentTime
       writeResume()
     }
@@ -621,7 +603,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   E.current.onTime = () => {
     const v = vid.current!
     const r = R.current
-    if (!r.started) return
+    if (!session.started) return
     const now = v.currentTime
     r.lastPos = now
     if (!throttle.current.busy) setT(now)
@@ -642,13 +624,13 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   E.current.onError = async () => {
     const r = R.current
     const v = vid.current
-    const id = r.copyId
+    const id = session.copyId
     if (id == null || !v || !v.getAttribute("src")) return
     const code = v.error?.code ?? null
-    const pos = r.started ? v.currentTime : r.pending.at
-    const play = r.started ? !v.paused : r.pending.play
+    const pos = session.started ? v.currentTime : session.pending.at
+    const play = session.started ? !v.paused : session.pending.play
     const fresh = await api.video(videoId).catch(() => null)
-    if (!r.alive || r.copyId !== id) return
+    if (!r.alive || session.copyId !== id) return
     if (fresh) {
       S.current.video = fresh
       S.current.copies = fresh.copies
@@ -668,9 +650,9 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       else r.netTries++
       setReconnecting(true)
     } else r.retried.add(id)
-    r.pending = { at: pos, play, announce: false }
+    session.setPending({ at: pos, play, announce: false })
     await sleep(act.ms)
-    if (r.alive && r.copyId === id && cur) attach(cur, pos, play)
+    if (r.alive && session.copyId === id && cur) attach(cur, pos, play)
   }
   E.current.writeResume = writeResume
   /** Follow another player's Resume position: seek there without writing it back (TV-8). */
@@ -687,7 +669,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     elRef.current = el
     // an element that was replaced or removed may still fire a last event: only the current one counts
     const on = (ev: string, name: string) => el.addEventListener(ev, (e) => vid.current === el && E.current[name]!(e))
-    on("loadedmetadata", "onMeta")
+    session.setElement(el) // the session listens for the metadata; a replaced element no longer counts there either
     on("play", "onPlay")
     on("playing", "onPlaying")
     on("pause", "onPause")
@@ -700,8 +682,8 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // a new element after the Web Audio chain failed: put the same Copy back at the same time
   useEffect(() => {
     if (gen === 0) return
-    const c = S.current.copies.find((x) => x.id === R.current.copyId)
-    if (c) attach(c, R.current.pending.at, R.current.pending.play)
+    const c = S.current.copies.find((x) => x.id === session.copyId)
+    if (c) attach(c, session.pending.at, session.pending.play)
   }, [gen])
 
   // ---- mount: open ----
@@ -713,7 +695,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       // the shared Resume position may have moved since the library loaded (the browser): ask once
       const fresh = (await api.video(videoId).catch(() => null)) ?? S.current.video
       if (cancelled) return
-      if (!fresh) return setPhase("unavailable")
+      if (!fresh) return session.show("unavailable")
       S.current.video = fresh
       S.current.copies = fresh.copies
       r.known = fresh.resumeS
@@ -721,7 +703,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       const picked = pickPlayable(fresh.copies)
       if (!picked) {
         r.hold = startS ?? fresh.resumeS ?? 0
-        return setPhase("unavailable")
+        return session.show("unavailable")
       }
       const inPl = !!PL.current
       const at = openAt({ t: startS, resumeS: fresh.resumeS, durationS: picked.copy.durationS ?? fresh.durationS }, inPl)
@@ -747,7 +729,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           setVideo(v)
           // the browser moved the Resume position while this Player sat paused: follow it
           const el = vid.current
-          const to = r.started && el && resumeAllowed(!!PL.current) ? adoptResume({ stored: v.resumeS, known: r.known, paused: el.paused, now: Date.now(), wroteAt: r.wroteAt }) : null
+          const to = session.started && el && resumeAllowed(!!PL.current) ? adoptResume({ stored: v.resumeS, known: r.known, paused: el.paused, now: Date.now(), wroteAt: r.wroteAt }) : null
           if (to != null) {
             r.known = to
             E.current.adoptTo!(to)
@@ -764,7 +746,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     return () => {
       cancelled = true
       r.alive = false
-      r.token++
+      session.close() // stale loads and the Keyframe poll stop; Resume below still sees the last Copy
       clearInterval(poll)
       for (const k of ["seekWrite", "flashTimer", "badgeTimer", "awakeTimer"] as const) clearTimeout(r[k])
       window.removeEventListener("pagehide", leave)
@@ -784,15 +766,15 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   useEffect(() => {
     const r = R.current
     if (!video) return
-    if (phase === "unavailable" || phase === "failed" || phase === "remux") {
+    if (phase === "unavailable" || phase === "failed" || phase === "busy") {
       const b = pickPlayable(video.copies, r.failed)
       if (b && r.alive) {
-        if (phase !== "remux") say(`Copy available again · ${copyLabel(b.copy)}`, 2600) // "remux": a busy server, asked again on each poll
-        attach(b.copy, r.hold, !paused || r.pending.play)
+        if (phase !== "busy") say(`Copy available again · ${copyLabel(b.copy)}`, 2600) // "busy": a busy server, asked again on each poll
+        attach(b.copy, r.hold, !paused || session.pending.play)
       }
       return
     }
-    const cur = video.copies.find((c) => c.id === r.copyId)
+    const cur = video.copies.find((c) => c.id === session.copyId)
     if (phase === "ready" && cur && (!cur.available || cur.missing)) lose(cur.id, false)
   }, [video, phase])
 
@@ -865,7 +847,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       <div class="pl-vid">
         <video key={gen} ref={vid} muted={muted()} playsInline preload="auto" />
         {phase !== "ready" && phase !== "loading" && (
-          <div class="plmsg">{!video ? "This Video is not in the library." : phase === "remux" ? (busyText ?? REMUX_MESSAGE) : phase === "failed" && failedCopy ? failedMessage(failedCopy) : "Copy unavailable"}</div>
+          <div class="plmsg">{!video ? "This Video is not in the library." : phase === "busy" ? (busyText ?? REMUX_MESSAGE) : phase === "failed" && failedCopy ? failedMessage(failedCopy) : "Copy unavailable"}</div>
         )}
         {reconnecting && phase === "loading" && <div class="plmsg">Lost the Library Server · retrying…</div>}
         {needsEnter && <div class="plmsg over">Press Enter to play</div>}

@@ -17,14 +17,14 @@ import { artistSlot } from "../web/ui"
 import { AudioChain, audioTag, type AudioMode } from "./audioChain"
 import { REMUX_MESSAGE, busyMessage, failedMessage, liveUrl, pickPlayable, playsLive } from "./copies"
 import { keepQuality, liveSegmentStarts, qualityLabel, qualityOptions, type LiveQuality } from "../shared/liveQuality"
-import { copyLabel, copyRows } from "./copyList"
+import { copyRows } from "./copyList"
 import { api, url, writes } from "./data"
 import { useKeyHandler } from "./input"
 import { lyricsView, nextScript, noLyricsReason, songTarget } from "./lyrics"
 import { openTag } from "./open"
-import { onPlayError } from "./playRetry"
+import { tvCopyRules } from "./playbackCopies"
 import { tvPlaybackServer } from "./playbackServer"
-import { PlaybackSession, type PlaybackState } from "../shared/playback/session"
+import { PlaybackSession, initialPlaybackState, type PlaybackState } from "../shared/playback/session"
 import { TV_SETTINGS } from "../shared/playback/ports"
 import { holdScreenSaver } from "./screenSaver"
 import { OSD_FADE_MS, chapterLine, nextUp, osdVisible, pct } from "./osd"
@@ -57,7 +57,6 @@ async function songFor(id: string): Promise<SongDto | null> {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 
 export interface PlayerProps {
@@ -84,15 +83,14 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   })
   const [chapters, setChapters] = useState<ChapterDto[]>([])
   // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
-  const [ps, setPs] = useState<PlaybackState>({ phase: "loading", copyId: null, shownId: null, keyframes: null })
+  const [ps, setPs] = useState<PlaybackState>(initialPlaybackState)
   const [session] = useState(() => {
-    const s = new PlaybackSession({ server: tvPlaybackServer, settings: TV_SETTINGS })
+    const s = new PlaybackSession({ server: tvPlaybackServer, settings: TV_SETTINGS, copies: tvCopyRules })
     s.subscribe(setPs)
     return s
   })
   const phase = ps.phase
   const copyId = ps.shownId
-  const [failedCopy, setFailedCopy] = useState<CopyDto | null>(null)
   const [busyText, setBusyText] = useState<string | null>(null) // the server's two Live streams are taken
   const [quality, setQualityState] = useState<LiveQuality>("orig") // Original on every play, never remembered (home-server-spec 7.1)
   const Q = useRef<LiveQuality>("orig")
@@ -114,7 +112,6 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const [song, setSong] = useState<SongDto | null | undefined>(undefined)
   const [audioMode, setAudioMode] = useState<AudioMode>("none")
   const [resumeMark, setResumeMark] = useState<number | null>(null)
-  const [reconnecting, setReconnecting] = useState(false) // a network retry is under way (TV-2)
 
   // ---- mutable state that handlers read ----
   const R = useRef({
@@ -123,12 +120,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     ramp: null as SeekRamp | null,
     flatAt: null as number | null, // the last MediaRewind/FastForward step: a held one steps at the hold pace
     entryDone: false, // the Playlist Entry's end was handled once; cleared when the playhead is back inside it
-    failed: new Set<number>(),
-    retried: new Set<number>(), // the Copies whose one decode retry is spent
-    netTries: 0, // network retries in a row with the server answering (playRetry.ts); a load that reaches its metadata resets it
-    outageTries: 0, // retries while the server did not answer; reset with netTries
     lastPos: 0,
-    hold: 0, // position kept while "Copy unavailable"
     audio: null as Promise<AudioState | null> | null,
     audioStarted: false,
     audioOff: false,
@@ -241,23 +233,23 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   session.resume = { videoId, duration: () => S.current.duration, fallbackPosition: () => R.current.lastPos }
 
   // ---- loading a Copy ----
-  const attach = (c: CopyDto, at: number, play: boolean, announce = false) => {
+  // The session opens the Video, retries and fails over (src/shared/playback/session.ts); it calls `attach` (the
+  // `load` hook) to give the element the Copy under its load token: the file, or a Live stream.
+  const attach = (c: CopyDto, at: number, play: boolean, announce: boolean, token: number) => {
     const v = vid.current
     if (!v) return
-    const r = R.current
-    r.seekTarget = null
     throttle.current.reset()
+    R.current.seekTarget = null
     setNeedsEnter(false)
     setBusyText(null)
     const q = keepQuality(Q.current, c.width, c.height) // another Copy keeps the pick when it offers it
     if (q !== Q.current) setQuality(q)
     if (!playsLive(c, q)) {
       // the session polls the Keyframe index while the Copy is indexed (202): exact seeks until it arrives
-      session.attach({ copyId: c.id, at, play, announce, src: url(c.url), keyframes: "poll" })
+      session.attach({ copyId: c.id, at, play, announce, src: url(c.url), keyframes: "poll" }, token)
       return
     }
-    const token = session.attach({ copyId: c.id, at, play, announce })
-    if (token == null) return
+    if (session.attach({ copyId: c.id, at, play, announce }, token) == null) return
     // a Live stream (home-server-spec 7.1): ask for its playlist first, so a busy server is said, not a broken Copy;
     // seeks snap to segment starts, where every segment begins with a keyframe
     void api.liveBusy(liveUrl(c.id, q)).then((holders) => {
@@ -266,10 +258,10 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
         // a picked quality the server cannot make: the Copy plays as it is
         say(`${busyMessage(holders)}: back to Original`, 4000)
         setQuality("orig")
-        return attach(c, at, play, announce)
+        return void session.openCopy(c.id, at, play, { announce })
       }
       if (holders) {
-        r.hold = at
+        session.keep(at, play)
         session.release()
         setBusyText(busyMessage(holders))
         return session.show("busy")
@@ -278,42 +270,9 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     })
   }
 
-  /** The playing Copy is gone (Root unmounted) or broken: next Available Copy at the same time, else "Copy unavailable" (spec 4.2). */
-  const lose = (id: number, markFailed: boolean, atOverride?: number, playOverride?: boolean) => {
-    const r = R.current
-    const v = vid.current
-    const pos = atOverride ?? (v && v.readyState > 0 ? v.currentTime : r.lastPos)
-    const wasPlaying = playOverride ?? (v ? !v.paused : true)
-    if (markFailed) r.failed.add(id)
-    writeResume()
-    const skip = new Set([...r.failed, id])
-    const n = pickPlayable(S.current.copies, skip)
-    if (n) {
-      say(`Switching to ${n.copy.rootKind} Copy · ${copyLabel(n.copy)}`, 3000)
-      attach(n.copy, pos, wasPlaying)
-      return
-    }
-    session.stop() // TV_SETTINGS.releaseCopyOnStop: the Copy id goes too
-    r.hold = pos
-    if (v) {
-      v.pause()
-      v.removeAttribute("src")
-      v.load()
-    }
-    setPaused(true)
-    setFailedCopy(markFailed ? (S.current.copies.find((c) => c.id === id) ?? null) : null)
-    session.show(n ? "busy" : markFailed ? "failed" : "unavailable")
-  }
-
   const pickCopy = (index: number) => {
     const row = S.current.copies[index]
-    const v = vid.current
-    if (!row) return
-    const pos = v && v.readyState > 0 ? v.currentTime : R.current.lastPos
-    writeResume()
-    R.current.failed.delete(row.id)
-    say(`Copy: ${copyLabel(row)} · ${row.rootKind}`)
-    attach(row, pos, v ? !v.paused : true) // exact seek at the same time; the choice is never remembered
+    if (row) session.pickCopy(row.id) // exact seek at the same time; the choice is never remembered
   }
 
   /** The quality list's row `index` (home-server-spec 7.1): a busy server is asked first, so the play goes on as it was. */
@@ -332,7 +291,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     writeResume()
     setQuality(q)
     say(`Quality: ${qualityLabel(q)}`)
-    attach(c, pos, !v.paused || !session.started)
+    void session.openCopy(c.id, pos, !v.paused || !session.started)
   }
 
   // ---- seeking (spec 3.3) ----
@@ -524,21 +483,31 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   })
 
   // ---- media event handlers (re-assigned each render; the listeners below call through E) ----
-  // the Copy's metadata: the session applies the start position, goes "ready" and plays (or not) as pending said
+  // the Copy's metadata: the session applies the start position, goes "ready" and plays (or not) as pending said;
+  // errors are the session's too (retry, failover: src/shared/playback/retry.ts, audit TV-2)
+  session.video = S.current.video ?? null
+  session.say = say
   session.hooks = {
     prime: () => {
       if (muted()) vid.current!.muted = true
     },
     started: ({ at, announce }) => {
-      const r = R.current
-      r.netTries = 0
-      r.outageTries = 0
-      setReconnecting(false)
-      r.lastPos = at
+      R.current.lastPos = at
       setT(at)
       if (announce) say(`Resuming at ${fmtClock(at)}`)
     },
     playRefused: () => setNeedsEnter(true),
+    load: ({ copyId: id, copy, at, play, announce, token }) => {
+      const c = copy ?? S.current.copies.find((x) => x.id === id)
+      if (c) attach(c, at, play, announce, token)
+    },
+    emptied: () => setPaused(true),
+    // the session asked the server after an error: show the fresh Video
+    refreshed: (fresh) => {
+      S.current.video = fresh
+      S.current.copies = fresh.copies
+      setVideo(fresh)
+    },
   }
   E.current.onPlay = () => {
     const v = vid.current!
@@ -611,39 +580,6 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     v.currentTime = 0 // Playing from: a Video opened this way loops itself (spec 4.4)
     void v.play().catch(() => {})
   }
-  E.current.onError = async () => {
-    const r = R.current
-    const v = vid.current
-    const id = session.copyId
-    if (id == null || !v || !v.getAttribute("src")) return
-    const code = v.error?.code ?? null
-    const pos = session.started ? v.currentTime : session.pending.at
-    const play = session.started ? !v.paused : session.pending.play
-    const fresh = await api.video(videoId).catch(() => null)
-    if (!r.alive || session.copyId !== id) return
-    if (fresh) {
-      S.current.video = fresh
-      S.current.copies = fresh.copies
-      setVideo(fresh)
-    }
-    const cur = (fresh ?? S.current.video)?.copies.find((c) => c.id === id)
-    const intact = !!cur && cur.available && !cur.missing
-    // a lost server or stream retries with backoff and plays on; only a Copy that keeps failing while the server
-    // answers is marked failed with the codecs message (playRetry.ts, audit TV-2)
-    const act = onPlayError({ serverAnswered: !!fresh, code, intact, decodeRetried: r.retried.has(id), netTries: r.netTries, outageTries: r.outageTries })
-    if (act.t === "lose") {
-      setReconnecting(false)
-      return lose(id, act.failed, pos, play)
-    }
-    if (act.net) {
-      if (act.outage) r.outageTries++
-      else r.netTries++
-      setReconnecting(true)
-    } else r.retried.add(id)
-    session.setPending({ at: pos, play, announce: false })
-    await sleep(act.ms)
-    if (r.alive && session.copyId === id && cur) attach(cur, pos, play)
-  }
   E.current.writeResume = writeResume
   /** Follow another player's Resume position: seek there without writing it back (TV-8). */
   E.current.adoptTo = (to: number) => seekTo(to, "exact", undefined, false, true)
@@ -663,14 +599,13 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     on("seeked", "onSeeked")
     on("timeupdate", "onTime") // never requestVideoFrameCallback: it fires for the first frame only on the TV (spec 3.3)
     on("ended", "onEnded")
-    on("error", "onError")
   }, [gen])
 
   // a new element after the Web Audio chain failed: put the same Copy back at the same time
   useEffect(() => {
     if (gen === 0) return
     const c = S.current.copies.find((x) => x.id === session.copyId)
-    if (c) attach(c, session.pending.at, session.pending.play)
+    if (c) void session.openCopy(c.id, session.pending.at, session.pending.play)
   }, [gen])
 
   // ---- mount: open ----
@@ -687,16 +622,14 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       S.current.copies = fresh.copies
       session.setKnown(fresh.resumeS)
       setVideo(fresh)
-      const picked = pickPlayable(fresh.copies)
-      if (!picked) {
-        r.hold = startS ?? fresh.resumeS ?? 0
-        return session.show("unavailable")
-      }
-      const inPl = !!PL.current
-      const at = openAt({ t: startS, resumeS: fresh.resumeS, durationS: picked.copy.durationS ?? fresh.durationS }, inPl)
-      const announce = startS == null && at > 0 && !inPl
-      setResumeMark(announce ? at : null)
-      attach(picked.copy, at, true, announce)
+      session.open(fresh, (c) => {
+        if (!c) return { at: startS ?? fresh.resumeS ?? 0 }
+        const inPl = !!PL.current
+        const at = openAt({ t: startS, resumeS: fresh.resumeS, durationS: c.durationS ?? fresh.durationS }, inPl)
+        const announce = startS == null && at > 0 && !inPl
+        setResumeMark(announce ? at : null)
+        return { at, announce }
+      })
     })()
     // chapters (Chapter list, lyrics follow the Chapter) and the Video's Audio settings
     api.chapters(videoId).then((cs) => !cancelled && setChapters([...cs].sort((a, b) => a.startS - b.startS))).catch(() => {})
@@ -748,18 +681,15 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
 
   // the Video moved under the Player (poll, error refresh): a lost Copy fails over; a Copy back after "unavailable" plays again
   useEffect(() => {
-    const r = R.current
     if (!video) return
-    if (phase === "unavailable" || phase === "failed" || phase === "busy") {
-      const b = pickPlayable(video.copies, r.failed)
-      if (b && r.alive) {
-        if (phase !== "busy") say(`Copy available again · ${copyLabel(b.copy)}`, 2600) // "busy": a busy server, asked again on each poll
-        attach(b.copy, r.hold, !paused || session.pending.play)
-      }
+    const play = !paused || session.pending.play
+    if (phase === "busy") {
+      // a busy server (a Live stream, #269), asked again on each poll; said nothing
+      const b = pickPlayable(video.copies, session.failed)
+      if (b && R.current.alive) void session.openCopy(b.copy.id, session.state.hold, play)
       return
     }
-    const cur = video.copies.find((c) => c.id === session.copyId)
-    if (phase === "ready" && cur && (!cur.available || cur.missing)) lose(cur.id, false)
+    session.copiesChanged(video, play)
   }, [video, phase])
 
   // the Song under the playhead: the Chapter's, else the Video's
@@ -831,9 +761,9 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       <div class="pl-vid">
         <video key={gen} ref={vid} muted={muted()} playsInline preload="auto" />
         {phase !== "ready" && phase !== "loading" && (
-          <div class="plmsg">{!video ? "This Video is not in the library." : phase === "busy" ? (busyText ?? REMUX_MESSAGE) : phase === "failed" && failedCopy ? failedMessage(failedCopy) : "Copy unavailable"}</div>
+          <div class="plmsg">{!video ? "This Video is not in the library." : phase === "busy" ? (busyText ?? REMUX_MESSAGE) : phase === "failed" && ps.failedCopy ? failedMessage(ps.failedCopy) : "Copy unavailable"}</div>
         )}
-        {reconnecting && phase === "loading" && <div class="plmsg">Lost the Library Server · retrying…</div>}
+        {ps.reconnecting && phase === "loading" && <div class="plmsg">Lost the Library Server · retrying…</div>}
         {needsEnter && <div class="plmsg over">Press Enter to play</div>}
         {badge && <div class="pl-badge">{badge}</div>}
         {flash && (

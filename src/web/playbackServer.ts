@@ -11,6 +11,9 @@ import { api } from "./data";
 const routes = (id: number) => copyRoutes(id < 0 ? { id, homeId: -id } : { id });
 
 export const webPlaybackServer: PlaybackServer = {
+  fileUrl: (copyId) => routes(copyId).file,
+  // the Home Server's health, now (home-server-spec 9); also tells the Home menu and the grid (`api.pingHome`)
+  home: () => api.pingHome().then((st) => ({ connected: st.connected, server: st.server ?? null })),
   keyframes: (copyId) => api.keyframes(routes(copyId).keyframes),
   saveResume: (w, leaving) => {
     const url = `/api/videos/${w.videoId}/resume`;

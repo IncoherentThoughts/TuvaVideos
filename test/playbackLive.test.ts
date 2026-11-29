@@ -269,17 +269,6 @@ describe("a Live stream failing mid-play", () => {
     expect(r.session.quality).toBe("orig");
   });
 
-  test("web: the Player's hook sees it first (a Home Server Copy), and a take ends it there", async () => {
-    const r = rig();
-    await onStream(r);
-    const took: number[] = [];
-    r.session.hooks.mediaError = (id) => (took.push(id), true);
-    r.el.fail(NETWORK);
-    await flush();
-    expect(took).toEqual([1]);
-    expect(r.session.quality).toBe("720"); // the hook handled it
-  });
-
   test("an answer that comes after the user went back to Original is dropped", async () => {
     const r = rig();
     await onStream(r);

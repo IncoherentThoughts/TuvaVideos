@@ -56,6 +56,22 @@ export interface PlaybackServer {
    * Without it the session goes ahead without asking.
    */
   live?(copyId: number, q: LiveQuality): Promise<LiveAnswer>
+  /**
+   * Web: the URL of a Copy's file (a Home Server Copy's negative id is routed to `/home/…`, home-server-spec 6); the
+   * session hands it to the `load` hook as `CopyLoad.src`. TV gives the element a Copy's own `url` itself.
+   */
+  fileUrl?(copyId: number): string
+  /**
+   * Web (`settings.home`): ask the Home Server now whether it answers (`POST /api/home/refresh {health:true}`, home-server-spec
+   * 9). Rejects when this machine's own server does not answer: the session reads that as unreachable (a health check ignores it).
+   */
+  home?(): Promise<HomeReach>
+}
+
+/** The Home Server's answer: whether it is connected, and its name (null: not known). */
+export interface HomeReach {
+  connected: boolean
+  server: string | null
 }
 
 /** Who holds the server's Live streams when it answers `503 {error:"busy"}`. */
@@ -167,6 +183,14 @@ export interface PlaybackSettings {
   loseOnlyWhenReady: boolean
   /** The Live stream's per-side behaviour (below). */
   live: LiveSettings
+  /** Home Server Copies (negative Copy ids) are handled by the session: web only. Absent: the TV never sees one. */
+  home?: HomeSettings
+}
+
+/** Home Server Copy handling (home-server-spec 9; docs/playback-architecture.md § Settings known so far). */
+export interface HomeSettings {
+  /** While a Home Server Copy plays, the Home Server is asked this often whether it still answers (web: 30 s). */
+  checkMs: number
 }
 
 /** How the two Players differ over a Live stream (docs/playback-architecture.md § Settings known so far). Drift, kept. */
@@ -192,7 +216,7 @@ export interface LiveSettings {
 const WEB_LIVE: LiveSettings = { probeOnLoad: false, fallsBackToOriginal: true, busyMs: 5000, serverName: (id) => (id < 0 ? "The Home Server" : "This Mac"), pickPlaysBeforeStart: false }
 const TV_LIVE: LiveSettings = { probeOnLoad: true, fallsBackToOriginal: false, busyMs: 4000, serverName: () => "The server", pickPlaysBeforeStart: true }
 
-export const WEB_SETTINGS: PlaybackSettings = { releaseCopyOnStop: false, resumeNamesHomeCopy: false, retry: WEB_RETRY, prepareFallbacks: true, loseOnlyWhenReady: false, live: WEB_LIVE }
+export const WEB_SETTINGS: PlaybackSettings = { releaseCopyOnStop: false, resumeNamesHomeCopy: false, retry: WEB_RETRY, prepareFallbacks: true, loseOnlyWhenReady: false, live: WEB_LIVE, home: { checkMs: 30_000 } }
 export const TV_SETTINGS: PlaybackSettings = { releaseCopyOnStop: true, resumeNamesHomeCopy: true, retry: TV_RETRY, prepareFallbacks: false, loseOnlyWhenReady: true, live: TV_LIVE }
 
 /** The Keyframe index poll (spec 4.1): a Copy being indexed (202) is asked again every 3 s, at most 60 times. */

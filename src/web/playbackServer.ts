@@ -1,7 +1,8 @@
 // The web Player's PlaybackServer (src/shared/playback/ports.ts): the session's server calls on the same-origin
 // client. A negative Copy id is a Home Server Copy, routed to `/home/…` (home-server-spec 6).
 
-import { copyRoutes } from "../shared/copies";
+import { copyRoutes, liveRoute } from "../shared/copies";
+import { readBusy } from "../shared/liveQuality";
 import type { PlaybackServer } from "../shared/playback/ports";
 import { awaitCopy } from "../shared/prepare";
 import type { CopyDto } from "../shared/types";
@@ -26,6 +27,16 @@ export const webPlaybackServer: PlaybackServer = {
     return res ? res.status : null;
   },
   copyInfo: (copyId) => fetch(routes(copyId).info).then((x) => x.json() as Promise<CopyDto>).catch(() => null),
+  // a Live stream's playlist (home-server-spec 7.2): made, busy (`503 {error:"busy"}`), or refused with the server's reason
+  live: async (copyId, q) => {
+    const res = await fetch(liveRoute(copyId < 0 ? { id: copyId, homeId: -copyId } : { id: copyId }, q)).catch(() => null);
+    const body = res && !res.ok ? await res.json().catch(() => null) : null;
+    void (res?.ok ? res.body?.cancel() : null);
+    const holders = res ? readBusy(res.status, body) : null;
+    if (holders) return { status: "busy", holders };
+    if (!res?.ok) return { status: "refused", reason: (body as { error?: string } | null)?.error ?? "no answer" };
+    return { status: "ok" };
+  },
   // a Fallback being made (spec 3.4): the overlay shows while `awaitCopy` polls
   prepare: (copyId, w) =>
     awaitCopy(copyId < 0 ? { id: copyId, homeId: -copyId } : copyId, {

@@ -51,7 +51,7 @@ Decided 2026-11-29 in the grilling for [Map #265](https://github.com/IncoherentT
 
 ### Interface
 
-As shipped in #266, #267 and #268 (`src/shared/playback/session.ts`, `ports.ts`, `retry.ts`). Since #268 the Players open a Video and pick Copies through the session; the session retries, prepares and fails over itself, and calls the Player back (`hooks.load`) to give the element a Copy. `pickQuality` arrives with #269.
+As shipped in #266, #267, #268 and #269 (`src/shared/playback/session.ts`, `ports.ts`, `retry.ts`). Since #268 the Players open a Video and pick Copies through the session; the session retries, prepares and fails over itself, and calls the Player back (`hooks.load`) to give the element a Copy. The Live stream lifecycle (#269) is in the session too: `pickQuality`, a Live stream started through the Player's `LiveElement`, busy, fall back to Original, dropped on `stop()`/`close()`.
 
 ```ts
 new PlaybackSession({ element?, server, clock?, settings, copies?: CopyRules, say?, hooks?, resume?: ResumeSource, knownResume? })
@@ -67,7 +67,11 @@ session.video = video               // reassigned by the Player each render (lik
 session.say = (text, ms?) => …      // reassignable; a switch and a Copy back are said through it
 // media errors: the session listens to the element's "error" and runs the retry policy (below); no call
 
-// low level, used by the Players' hooks (#269 and #270 move their callers in)
+// Live stream (#269)
+session.pickQuality(q)              // the quality pick: same place and play state; a busy server is asked first and said
+session.quality                     // also in the snapshot; Original on every play, never remembered, kept across Copies that offer it
+
+// low level, used by the Players' hooks (#270 moves its callers in)
 session.setElement(el)              // the element to play in; a replaced one's events stop counting (TV swaps it, Web Audio)
 session.begin(copyId): token        // openCopy's first step (the Players no longer call it)
 session.attach(target, token?)      // Copy at a position; play/pause waits for the metadata. No token: begins one
@@ -75,7 +79,7 @@ session.load(token, { src?, keyframes? })  // source and Keyframe index for the 
 session.setPending({ at, play, announce })  // where the next metadata starts (TV: a new element)
 session.stop()                      // nothing plays: token bumped, not started; TV also lets go of the Copy id (web: homedown)
 session.release()                   // let go of the Copy id only (TV: a busy Live stream)
-session.show(phase)                 // a phase the session does not drive yet: "busy" (TV, #269), "homedown" (web, #270)
+session.show(phase)                 // a phase the session does not drive yet: "homedown" (web, #270)
 session.close()                     // leaving: token bumped, element events and subscribers dropped
 session.leave()                     // leaving with a Resume write (keepalive), then close()
 
@@ -108,10 +112,10 @@ interface PlaybackHooks {     // the Player's duties, until what they serve move
   prime?(p)                   // at the metadata, before the start position: TV mutes, web sets volume, rate, aspect
   started?(p)                 // once "ready", before play(): time shown, TV's "Resuming at"
   playRefused?()              // play() refused: TV asks for Enter, web says "Press space to play"
-  starting?(copyId, copy)     // a load began (web: Resume allowed for the Playlist, quality kept); true: a Live stream, no Fallback
-  load?({ copyId, copy, at, play, announce, token })  // give the element the Copy: attach(…, token) a file, or a Live stream
+  starting?(copyId, copy)     // a load began (web: Resume allowed for the Playlist, no return value
+  load?({ copyId, copy, at, play, announce, token })  // per-load duties, and a file: attach(…, token) unless `live` (the session starts the Live stream itself)
   emptied?()                  // no Copy left, before the element is emptied: web drops hls.js; both show paused
-  mediaError?(copyId, at, play): boolean | Promise<boolean>  // web takes a Live stream's (#269) and a Home Server Copy's (#270) errors
+  mediaError?(copyId, at, play): boolean | Promise<boolean>  // web takes a Home Server Copy's (#270) errors; a Live stream's failure is the session's
   refreshed?(video)           // TV: the Video the session fetched after an error
 }
 
@@ -119,6 +123,12 @@ interface PlaybackServer {    // per side: src/web/playbackServer.ts, src/tv/pla
   keyframes(copyId); saveResume(write, leaving)
   video?(videoId)             // TV probe: refresh the Video
   fileStatus?(copyId); copyInfo?(copyId); prepare?(copyId, { sleep, cancelled, onProgress })  // web probe and Fallback wait
+  live?(copyId, q): Promise<{ status: "ok" } | { status: "busy", holders } | { status: "refused", reason }>  // #269: web reads all three; TV only busy
+}
+
+interface LiveElement {       // per side, the element side of a Live stream: src/web/playbackLive.ts (hls.js / native), src/tv/playbackLive.ts (src)
+  start(el, copyId, q, at, onFatal): boolean   // false: this browser plays no Live stream
+  stop()                                       // let go of hls.js; called before every load, on stop() and close()
 }
 
 interface CopyRules {         // per side: src/web/playbackCopies.ts, src/tv/playbackCopies.ts
@@ -149,7 +159,7 @@ Every answer is checked against the load token taken at the error: a newer load,
 | #266 core | load token, `attach`, `loadCopy`, `fetchKeyframes` | load token, `attach`, `fetchKeyframes` |
 | #267 Resume (done) | `writeResume`, leave/hidden beacon, `resumeOn`, `adoptResume` | `writeResume`, `adoptTo`, `resumeAllowed` check |
 | #268 failover (done) | `onMediaError`, `lose`, `pickCopy`, `prepare`, `loadCopy`, open, the library-poll effect | `onError` (`playRetry.ts`), `lose`, `pickCopy`, open, the library-poll effect (but `busy`) |
-| #269 Live stream | `pickQuality`, `onLiveError`, `dropLive`, the Live half of `attach` and `mediaError` | `pickQuality`, the Live half of `attach`, the `busy` recheck |
+| #269 Live stream (done) | `pickQuality`, `onLiveError`, `dropLive`, the Live half of `attach` and `mediaError` (now `session.pickQuality`, `LiveElement`) | `pickQuality`, the Live half of `attach` (now the session); the library effect still rechecks `busy` |
 | #270 Home Server | `homeDropped`, `holdHomeDown`, `retryHome`, the Home half of `mediaError`, negative-id routing | — |
 
 Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlist control, Studio playback, screenshots, Audio settings, views counted.
@@ -168,6 +178,13 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 | Leaving the page | `sendBeacon` | the keepalive `fetch` every TV write uses |
 | Message wording (`CopyRules`) | "Switching to local/Home Server Copy · mp4 · 1080p" (2.2 s); "Copy: …"; "Copy available again · …" (2.2 s) | "Switching to local Copy · mp4 · h264 aac · 1080p" (3 s); "Copy: … · local"; "Copy available again · …" (2.6 s) |
 | Copy id on `stop()` (`releaseCopyOnStop`) | kept: Retry on "Home Server unreachable" reloads it | let go: a late error or Resume write names no Copy |
+| Live stream asked at a load (`live.probeOnLoad`) | no: straight to the element; a failure is found there | yes: a busy server is said before the element is touched |
+| Live stream failing mid-play (`live.fallsBackToOriginal`) | said, plays on at Original from the same place | an ordinary media error: the retry policy, the pick stays |
+| Live stream needed at Original (`CopyRules.needsLive`) | never | a Copy the TV profile does not play as-is |
+| Busy message (`live.serverName`, `live.busyMs`) | "This Mac" / "The Home Server" is busy streaming to …, 5 s | "The server is busy streaming to …", 4 s |
+| Quality pick before the metadata (`live.pickPlaysBeforeStart`) | plays as the pending load would | plays |
+| Busy at a load, Copy needs the stream | n/a | `busy` phase, no Copy playing, asked again on the library poll |
+| A refused stream at a pick | "720p is not available: why" | n/a (any non-busy answer goes ahead) |
 | At the metadata (`hooks`) | volume, muted and rate from the Audio prefs, aspect; a refused play says "Press space to play" | muted per pref; says "Resuming at"; a refused play asks for Enter |
 
 Tickets add rows as they find drift.

@@ -2,6 +2,7 @@
 // carries the shell's base URL and headers.
 
 import type { PlaybackServer } from "../shared/playback/ports"
+import { liveUrl } from "./copies"
 import { api, writes } from "./data"
 
 export const tvPlaybackServer: PlaybackServer = {
@@ -10,4 +11,9 @@ export const tvPlaybackServer: PlaybackServer = {
   saveResume: (w) => writes.resume(w.videoId, w.resumeS, w.copyId),
   // after a media error (TV_RETRY, probe "video"): did the server answer, is the Copy still intact
   video: (videoId) => api.video(videoId).catch(() => null),
+  // a Live stream's playlist asked for first, so a busy server is said, not a broken Copy: only busy is told apart
+  live: async (copyId, q) => {
+    const holders = await api.liveBusy(liveUrl(copyId, q))
+    return holders ? { status: "busy", holders } : { status: "ok" }
+  },
 }

@@ -24,3 +24,4 @@ html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; backgro
 #shell .servers .nm { flex: 1; font-size: 44px; font-weight: 600; }
 #shell .servers .tag { font-size: 28px; font-weight: 600; padding: 2px 14px; border: 2px solid currentColor; border-radius: 10px; }
 #shell .servers .ad { font: 32px/1 "JetBrains Mono", ui-monospace, monospace; opacity: .8; }
+#shell .servers .row.more .nm { font-size: 38px; font-weight: 500; }

@@ -126,19 +126,29 @@
   }
   const serverName = (s) => (s && s.name) || "The Library Server"
 
-  // The server picker (home-server-spec §4.2): several answered at startup. Up/Down choose, Enter connects.
+  // The server picker (home-server-spec §4.2): several answered at startup, or the connection chooser (manual: Back
+  // from a failed connection). Up/Down choose, Enter connects; under the servers, Type an address and Look again.
   let pick = 0
+  const EXTRA = ["Type an address", "Look again"]
+  const pickerRows = (s) => s.servers.length + EXTRA.length
   function pickerHtml(s) {
-    const rows = s.servers
-      .map(
-        (v, i) =>
-          `<div class="row${i === pick ? " f" : ""}"><span class="nm">${esc(v.name || v.address)}</span>` +
-          (v.home ? `<span class="tag">Home Server</span>` : "") +
-          `<span class="ad">${esc(v.address)}</span></div>`,
-      )
-      .join("")
+    const rows =
+      s.servers
+        .map(
+          (v, i) =>
+            `<div class="row${i === pick ? " f" : ""}"><span class="nm">${esc(v.name || v.address)}</span>` +
+            (v.home ? `<span class="tag">Home Server</span>` : "") +
+            `<span class="ad">${esc(v.address)}</span></div>`,
+        )
+        .join("") +
+      EXTRA.map((t, j) => `<div class="row more${s.servers.length + j === pick ? " f" : ""}"><span class="nm">${t}</span></div>`).join("")
+    const step = !s.manual
+      ? "More than one Mac is serving TuvaVideos on this network."
+      : s.servers.length
+        ? "Pick a Library Server, or type the Mac's address."
+        : "No Library Server answered. Type the Mac's address, or look again."
     return (
-      `<h1>Choose a Library Server</h1><div class="step">More than one Mac is serving TuvaVideos on this network.</div>` +
+      `<h1>${s.manual ? "Choose a connection" : "Choose a Library Server"}</h1><div class="step">${step}</div>` +
       `<div class="servers">${rows}</div>` +
       `<div class="hint">${key("▲ ▼")} choose &nbsp; ${key("Enter")} connect &nbsp; ${key("Back")} exit</div>`
     )
@@ -169,15 +179,15 @@
     } else if (s.kind === "denied") {
       el.innerHTML =
         `<h1>Approve this TV on the Mac</h1><div class="step">Click Allow in the TuvaVideos window on the Mac.</div>` +
-        `<div class="hint">Trying again every 3 seconds &nbsp; ${key("Back")} exit</div>`
+        `<div class="hint">Trying again every 3 seconds &nbsp; ${key("Back")} another connection</div>`
     } else if (s.kind === "picker") {
       el.innerHTML = pickerHtml(s)
     } else if (s.kind === "off") {
       el.innerHTML =
         `<h1>${esc(serverName(s))} stopped answering</h1><div class="step">Switch the Library Server back on in TuvaVideos on the Mac, or look for another one.</div>` +
-        `<div class="hint">${key("Enter")} look again &nbsp; ${key("Back")} exit</div>`
+        `<div class="hint">${key("Enter")} look again &nbsp; ${key("Back")} another connection</div>`
     } else if (s.kind === "starting") {
-      el.innerHTML = `<h1>Starting TuvaVideos…</h1><div class="step">Loading the app from ${esc(s.base)}</div><div class="hint">${key("Back")} exit</div>`
+      el.innerHTML = `<h1>Starting TuvaVideos…</h1><div class="step">Loading the app from ${esc(s.base)}</div><div class="hint">${key("Back")} another connection</div>`
     } else if (s.kind === "failed") {
       const v = chromeMajor()
       const old =
@@ -186,8 +196,18 @@
           : ""
       el.innerHTML =
         `<h1>${esc(s.title)}</h1><div class="step">${esc(s.detail)}</div>${old}` +
-        `<div class="hint">${key("Enter")} try again &nbsp; ${key("Back")} exit</div>`
+        `<div class="hint">${key("Enter")} try again &nbsp; ${key("Back")} another connection</div>`
     }
+  }
+
+  // Back from any failed or stuck connection (failed, starting, approve, stopped answering; the UI's own error screens
+  // through tuvaTv.connections): the connection chooser, never a dead end. Once /tv.js has loaded a reload is the only
+  // clean way back (the UI is under the shell), so the chooser waits for the next start; before that it opens now.
+  function chooseConnection() {
+    if (loaded) {
+      disc.chooseNext()
+      location.reload()
+    } else disc.openChooser()
   }
 
   // ---- loading the UI from the server ----------------------------------------------------------------------------
@@ -248,6 +268,8 @@
         disc.pin(address)
         location.reload()
       },
+      // The connection chooser (the UI's Back on its "drive not connected" or "could not load" screens).
+      connections: chooseConnection,
       // The UI calls this once it has drawn its first screen.
       ready: uiStarted,
     }
@@ -317,7 +339,8 @@
       if (s.kind === "ready") {
         // "Starting…" or "failed": the shell is on screen, so it owns every key; the UI under it gets none.
         eat()
-        if (name === "Back" || name === "Exit" || e.key === "Backspace") exitApp()
+        if (name === "Exit") exitApp()
+        else if (name === "Back" || e.key === "Backspace") chooseConnection()
         else if (name === "Enter" && failure) location.reload()
         return
       }
@@ -345,14 +368,23 @@
         eat()
         if (name === "Back" || name === "Exit" || e.key === "Backspace") return exitApp()
         if (name === "ArrowUp" && pick > 0) pick--
-        else if (name === "ArrowDown" && pick < s.servers.length - 1) pick++
-        else if (name === "Enter") return disc.choose(s.servers[pick].address)
+        else if (name === "ArrowDown" && pick < pickerRows(s) - 1) pick++
+        else if (name === "Enter") {
+          if (pick < s.servers.length) return disc.choose(s.servers[pick].address)
+          if (EXTRA[pick - s.servers.length] === "Type an address") return disc.openTyped()
+          return disc.openChooser()
+        }
         render(s)
         return
       }
-      if (name === "Back" || name === "Exit") {
+      if (name === "Exit") {
         eat()
         exitApp()
+      } else if (name === "Back") {
+        eat()
+        // the first look exits (nothing has failed yet); approve and stopped answering open the chooser
+        if (s.kind === "looking") exitApp()
+        else chooseConnection()
       } else if (name === "Enter") {
         eat()
         if (s.kind === "looking") disc.openTyped()

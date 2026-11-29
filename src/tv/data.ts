@@ -16,6 +16,8 @@ export interface TuvaTvShell {
   servers?: () => Promise<(ShellServer & { current: boolean })[]>
   /** Switch by hand: the shell reloads and loads the UI from that server. Write Resume first. */
   switchTo?: (address: string) => void
+  /** The shell's connection chooser (every server it finds, Type an address, Look again): the shell reloads into it. */
+  connections?: () => void
 }
 
 export interface ShellServer {

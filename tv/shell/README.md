@@ -10,7 +10,7 @@ The thin, signed Tizen app (`TuvaVideos.TuvaTV`), also packaged for LG webOS (`l
 | `symbols-shapes.woff2` | the ◀ ▲ ▼ ▶ ⌫ the screens draw, which LG has no font for (the UI's fonts come from the server's `/fonts/`) |
 | `index.html`, `shell.css` | CSP meta (as jellyfin-tizen ships), `webapis.js`, the 1920x1080 offline screens |
 | `discovery.js` | finding the server (last address, /24 sweep, typed), approval, "turned off"; no DOM, tested in `test/tv-shell.test.ts` |
-| `shell.js` | key registration, screens, loading `/tv.css` and `/tv.js` from the server (and the error screen when it fails), `window.tuvaTv = { base, keys, exit, restart, ready }` |
+| `shell.js` | key registration, screens, loading `/tv.css` and `/tv.js` from the server (and the error screen when it fails), `window.tuvaTv = { base, keys, exit, restart, ready, server, servers, switchTo, connections }`; Back from a failed connection opens the connection chooser |
 | `keys.js` | **generated** from `src/tv/keys.ts` by `bun run tv-install` (or `bun scripts/tv-install.ts --keys`); a test fails when it is stale |
 | `tv.json` | the TV: `ip`, `target` (model code for `-t`), `duid`, `mac` (the Mac's address, for reference), optional `profile` (the certificate profile to sign with, default `TuvaVideos`; a new TV's DUID needs a distributor certificate that lists it); read by `tv-install`. Per machine and git-ignored: copy `tv.example.json` to `tv.json` and fill it in |
 

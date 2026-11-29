@@ -185,13 +185,24 @@
     /**
      * The last address and the sweep of the TV's /24, together, collecting every answer (home-server-spec §4.2).
      * Servers that answered earlier in this run (a typed address on another subnet, say) are asked again too.
-     * onStep(names) reports progress. Resolves to the answers in the order they came.
+     * onStep(names) reports progress. Resolves to the answers in the order they came. With stopOnHome it resolves as
+     * soon as the Home Server answers (the TV connects to it without the picker), leaving the rest of the sweep unasked.
      */
-    async function collect(alive, onStep) {
+    async function collect(outerAlive, onStep, stopOnHome) {
       const last = lastAddress()
       const found = []
+      let homeHit = null
+      let homeFound = () => {}
+      const homeP = new Promise((r) => (homeFound = r))
+      const alive = () => outerAlive() && !homeHit
       const add = (info) => {
         known[info.address] = true
+        if (stopOnHome && info.home && !homeHit) {
+          homeHit = info
+          found.push(info)
+          homeFound()
+          return
+        }
         if (found.some((f) => f.address === info.address)) return
         found.push(info)
         if (onStep) onStep(found.map((f) => f.name || f.address))
@@ -209,7 +220,7 @@
         if (ownIp) skip.push(ownIp)
         jobs.push(sweep(prefix, skip, alive, add))
       }
-      await Promise.all(jobs)
+      await Promise.race([Promise.all(jobs), homeP])
       return found
     }
     const sweepDetail = () => {
@@ -307,9 +318,14 @@
         if (!alive()) return
       }
       for (;;) {
-        const found = await collect(alive, (names) => emit({ kind: "looking", step: "sweep", detail: sweepDetail(), found: names }))
+        const found = await collect(alive, (names) => emit({ kind: "looking", step: "sweep", detail: sweepDetail(), found: names }), true)
         if (!alive()) return
-        if (found.length > 1) {
+        const home = found.find((f) => f.home)
+        if (home) {
+          // The Home Server is the default: straight to it. Another server is only ever picked by hand (side pane).
+          if (await connect(home, myGen)) return
+          if (!alive()) return
+        } else if (found.length > 1) {
           const o = orderServers(found, lastAddress())
           emit({ kind: "picker", servers: o.servers, focus: o.focus })
           return // the user picks: choose()

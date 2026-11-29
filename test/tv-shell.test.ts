@@ -344,15 +344,25 @@ describe("several Library Servers (home-server-spec §4.2)", () => {
     expect(o.focus).toBe(1)
   })
 
-  test("two answer at startup: the picker lists both, nothing connects until one is chosen", async () => {
+  test("the Home Server answers: straight to it, no picker, even when another Mac was used last", async () => {
     const t = setup(servers({ [MINI]: "mac-mini", [LAPTOP]: "MacBook Pro" }, MINI), { last: LAPTOP })
+    t.disc.start()
+    await t.clock.advance(100)
+    expect(t.kinds()).toEqual(["looking:sweep", "looking:access", "ready"])
+    expect(t.states.at(-1)).toEqual({ kind: "ready", base: `http://${MINI}:4401`, address: MINI, name: "mac-mini" })
+    expect(t.calls.some((c) => c.url.includes(`${LAPTOP}:4401/api/videos`))).toBe(false)
+    expect(t.store.get("tuva.tv.last")).toBe(MINI)
+  })
+
+  test("two answer at startup, neither the Home Server: the picker lists both, nothing connects until one is chosen", async () => {
+    const t = setup(servers({ [MINI]: "mac-mini", [LAPTOP]: "MacBook Pro" }), { last: LAPTOP })
     t.disc.start()
     await t.clock.advance(100)
     expect(t.kinds()).toEqual(["looking:sweep", "picker"])
     expect(t.states.at(-1)).toEqual({
       kind: "picker",
       servers: [
-        { address: MINI, name: "mac-mini", home: true },
+        { address: MINI, name: "mac-mini", home: false },
         { address: LAPTOP, name: "MacBook Pro", home: false },
       ],
       focus: 1, // the last used one
@@ -364,7 +374,7 @@ describe("several Library Servers (home-server-spec §4.2)", () => {
     await t.clock.advance(10)
     expect(t.states.at(-1)).toEqual({ kind: "ready", base: `http://${MINI}:4401`, address: MINI, name: "mac-mini" })
     expect(t.store.get("tuva.tv.last")).toBe(MINI)
-    expect(t.disc.connected()).toEqual({ address: MINI, name: "mac-mini", home: true })
+    expect(t.disc.connected()).toEqual({ address: MINI, name: "mac-mini", home: false })
   })
 
   test("the sweep finds every answer, not just the first", async () => {

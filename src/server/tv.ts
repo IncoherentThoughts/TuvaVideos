@@ -75,8 +75,9 @@ export function tvRequestError(req: Request, devLoopback = false): string | null
     } catch {
       return "bad Host header";
     }
-    // a MagicDNS name (`mini.tailnet.ts.net`) is how Macs reach the Home Server (home-server-spec §3.1, §4.1)
-    if (hostname !== "localhost" && !/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) && !/^\[[0-9a-f:.]+\]$/i.test(hostname) && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/i.test(hostname))
+    // a MagicDNS name, full (`mini.tailnet.ts.net`) or short (`mini`), is how Macs reach the Home Server (home-server-spec
+    // §3.1, §4.1). A rebinding page needs a public name it controls, so a single label carries no risk.
+    if (hostname !== "localhost" && !/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) && !/^\[[0-9a-f:.]+\]$/i.test(hostname) && !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/i.test(hostname) && !/^[a-z0-9-]+$/i.test(hostname))
       return "Host is not an address of this machine";
   }
   const origin = req.headers.get("origin");

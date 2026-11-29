@@ -47,33 +47,48 @@ Decided 2026-11-29 in the grilling for [Map #265](https://github.com/IncoherentT
 - **Reporting back**: `subscribe(listener)` delivers one state snapshot; `say(text)` (passed in) carries transient messages. No per-event callbacks.
 - **Retry**: one policy, grown from `src/tv/playRetry.ts`, configured per side: TV keeps the outage backoff (1.5, 3, 5, 8, 12, then every 15 s) and the one decode retry; web keeps its drive-hiccup retry (on a `503` for the file, two more tries 1.5 s apart). Web's observable behaviour does not change.
 - **Drift**: any other difference found between the Players is kept exactly, as a setting, and listed under **Drift found** in that ticket's PR for the owner to rule on later. A ticket changes behaviour only where the Map says so.
-- **Out of scope**: Playlist control (an Entry ending, a Chapter Entry widening, next/previous) stays where it is; the Player tells the session what to play. Merging `src/web/data.ts` and `src/tv/data.ts`. Seeking (`seekTo`, the A-B and Chapter loops, `SeekThrottle`) stays in the Player and reads the Keyframe index from the snapshot.
+- **Out of scope**: Playlist control (an Entry ending, a Chapter Entry widening, next/previous) stays where it is; the Player tells the session what to play. Merging `src/web/data.ts` and `src/tv/data.ts`. Seeking (`seekTo`, the A-B and Chapter loops, `SeekThrottle`) stays in the Player and reads the Keyframe index from the session (`session.keyframes`).
 
-### Interface sketch
+### Interface
 
-A starting point for #266, which settles the details and amends this section.
+As shipped in #266 (`src/shared/playback/session.ts`, `ports.ts`). The calls are the low-level steps the Players still sequence themselves; `open`, `pickCopy`, `pickQuality` arrive with #268 and #269 on top of them, and `close` gains the Resume write in #267.
 
 ```ts
-new PlaybackSession({ element: VideoPort, server: PlaybackServer, clock?: { sleep, now }, say, settings })
+new PlaybackSession({ element?: VideoPort, server: PlaybackServer, clock?: Clock, settings: PlaybackSettings, say?, hooks? })
 
-session.open(video: VideoDto, at: number, play: boolean)  // pick the Preferred Copy and load it
-session.pickCopy(copyId: number)                          // this play only, same position
-session.pickQuality(q: LiveQuality)                       // Original or a Live stream quality
-session.close()                                           // write Resume, drop a Live stream, stop timers
+session.setElement(el)              // the element to play in; a replaced one's events stop counting (TV swaps it, Web Audio)
+session.begin(copyId): token        // a new load: bump the token, name the Copy, phase "loading"
+session.attach(target, token?)      // Copy at a position; play/pause waits for the metadata. No token: begins one
+session.load(token, { src?, keyframes? })  // source and Keyframe index for the attached Copy; no-op on a stale token
+session.setPending({ at, play, announce })  // where the next metadata starts (a retry, a new element)
+session.stop()                      // nothing plays: token bumped, not started; TV also lets go of the Copy id
+session.release()                   // let go of the Copy id only (TV: a busy Live stream)
+session.show(phase)                 // a phase the session does not drive yet
+session.close()                     // leaving: token bumped, element events and subscribers dropped
 session.subscribe((s: PlaybackState) => void): () => void
+session.isCurrent(token) · .started · .pending · .copyId · .keyframes · .phase · .state   // synchronous reads
+
+type AttachTarget = { copyId, at, play, announce?, src?, keyframes?: "poll" | number[] }  // "poll": 60 tries, 3 s apart
 
 interface PlaybackState {
-  phase: "loading" | "preparing" | "ready" | "unavailable" | "failed" | "homedown"
-  copyId: number | null
-  quality: LiveQuality
-  preparing: number | null        // Fallback progress
-  reconnecting: boolean
-  busy: string | null             // the server's Live streams are taken
-  keyframes: number[] | null      // the playing Copy's Keyframe index, null for a Live stream
+  phase: "loading" | "preparing" | "ready" | "busy" | "unavailable" | "failed" | "homedown"
+  copyId: number | null       // the Copy loaded or being loaded (TV: null after stop/release)
+  shownId: number | null      // the Copy last begun, which the pickers mark; kept through stop/release
+  keyframes: number[] | null  // the Keyframe index once it arrived, or a Live stream's segment starts; null: exact seeks
+}
+
+interface PlaybackHooks {     // the Player's duties at a Copy's metadata, until what they serve moves in
+  prime?(p)                   // before the start position: TV mutes, web sets volume, rate, aspect
+  started?(p)                 // once "ready", before play(): counters, time shown, TV's "Resuming at"
+  playRefused?()              // play() refused: TV asks for Enter, web says "Press space to play"
 }
 ```
 
-The phases are the union of today's web (`preparing`, `homedown`) and TV (`remux`) phases; #266 decides whether TV's `remux` is `preparing`.
+**`preparing` and TV's `remux` are two phases.** Web `preparing` is a Fallback being made, with progress, and moves on by itself. TV's `remux` was a Copy that needs a Live stream the server cannot make right now (busy), asked again on each library poll; it is `busy` now (a rename, same behaviour). The TV has no `preparing`: its server makes Fallbacks at scan time.
+
+**Hooks, not reports.** The Map says no per-event callbacks for reporting; the three hooks are not reports but element and screen duties at the metadata that belong to pieces not moved yet (Audio settings, retry counters, the OSD). #268 and #271 shrink them. `quality`, `preparing` (progress), `reconnecting` and `busy` (text) join `PlaybackState` with #268–#269, which move what sets them; until then the Players keep them.
+
+**Load token.** Web begins a load in `loadCopy` (before waiting out a Fallback) and attaches under that token; TV begins in `attach`. The old Copy keeps playing on web while a Fallback is prepared: `begin` does not touch `started` or the element.
 
 ### What moves, ticket by ticket
 
@@ -95,9 +110,11 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 | Home Server Copies | on (negative Copy ids, routed to `/home/…`) | off |
 | Home Server Copy in a Resume write | `copyId: null` | — |
 | Message wording | "This Mac" / "The Home Server" | TV's own strings |
+| Copy id on `stop()` (`releaseCopyOnStop`) | kept: Retry on "Home Server unreachable" reloads it | let go: a late error or Resume write names no Copy |
+| At the metadata (`hooks`) | volume, muted and rate from the Audio prefs, aspect; a refused play says "Press space to play" | muted per pref; resets the retry counters, says "Resuming at"; a refused play asks for Enter |
 
 Tickets add rows as they find drift.
 
 ### Testing
 
-Every behaviour moved gets a `bun test` case through the session's interface: fake `VideoPort`, in-memory `PlaybackServer`, manual clock. The Players themselves stay untested by `bun test` (no DOM library); each ticket smoke-tests both, muted, in the Browser pane, and the owner checks the real Samsung TV once at the end (#271).
+Every behaviour moved gets a `bun test` case through the session's interface (`test/playbackSession.test.ts`): fake `VideoPort`, in-memory `PlaybackServer`, manual clock, all in `test/helpers/playback.ts`. The Players themselves stay untested by `bun test` (no DOM library); each ticket smoke-tests both, muted, in the Browser pane, and the owner checks the real Samsung TV once at the end (#271).

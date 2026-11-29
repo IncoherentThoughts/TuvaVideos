@@ -17,7 +17,7 @@ import { dispatchKey, type PlayerAction } from "../shared/keymap";
 import {
   AB_OFF, FALLBACK_FPS, abInside, chapterAtTime, chapterLoopSpan, abLoopTarget, abToggle, chapterStepTarget, clampTime, fmtClock, frameNumber, frameStepTarget, keyframeSeekTarget, speedBy, storedLoop, volumeBy, type AbLoop,
 } from "../shared/playerMath";
-import { RESUME_INTERVAL_MS, ResumeClock, ResumeOwner, adoptResume, startPosition, storedResume } from "../shared/resume";
+import { startPosition } from "../shared/resume";
 import { SeekThrottle } from "../shared/seekThrottle";
 import { studioRoute, type SongStudioDto } from "../shared/studio";
 import type { CopyDto, VideoDto } from "../shared/types";
@@ -172,7 +172,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
   const [ps, setPs] = useState<PlaybackState>({ phase: "loading", copyId: null, shownId: null, keyframes: null });
   const [session] = useState(() => {
-    const s = new PlaybackSession({ server: webPlaybackServer, settings: WEB_SETTINGS });
+    const s = new PlaybackSession({ server: webPlaybackServer, settings: WEB_SETTINGS, knownResume: video.resumeS });
     s.subscribe(setPs);
     return s;
   });
@@ -216,13 +216,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const R = useRef({
     quality: "orig" as LiveQuality, // below Original the Copy plays as a Live stream
     live: null as LiveSource | null, // hls.js (or the native player) on a Live stream
-    resumeOn: true, // false while no Copy plays, so the Resume position is kept as it was
     viewed: false, // a view is counted when playback first starts on a Now playing visit, and again on each loop back from the end (spec 2.3)
     failed: new Set<number>(),
     retries: new Map<number, number>(),
     lastPos: 0,
-    known: video.resumeS as number | null, // the Resume position as this player last read or wrote it
-    wroteAt: 0,
     hold: 0, // position kept while "Copy unavailable"
     seekTarget: null as number | null, // the last requested seek while it is in flight or queued: held keys step from it
     wasPlaying: true,
@@ -239,8 +236,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   });
   const rateRef = useRef(1);
   const alwaysRef = useRef(false);
-  const clock = useRef(new ResumeClock(RESUME_INTERVAL_MS));
-  const owner = useRef(new ResumeOwner()); // an adopted position is not written back (audit TV-8)
   const throttle = useRef(new SeekThrottle((t) => {
     const v = vid.current;
     if (v) v.currentTime = t;
@@ -277,21 +272,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   };
 
   // ---- Resume (spec 4.3) ----
-  const writeResume = (beacon = false) => {
-    const r = R.current;
-    if (!session.started || !r.resumeOn || !owner.current.mayWrite) return;
-    const v = vid.current;
-    const pos = v && v.readyState > 0 ? v.currentTime : r.lastPos;
-    const url = `/api/videos/${V.current.id}/resume`;
-    const body = JSON.stringify({ resumeS: pos, copyId: session.copyId != null && session.copyId < 0 ? null : session.copyId });
-    clock.current.wrote(Date.now());
-    r.known = storedResume(pos, duration);
-    r.wroteAt = Date.now();
-    try {
-      if (beacon && navigator.sendBeacon) navigator.sendBeacon(url, new Blob([body], { type: "application/json" }));
-      else void fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
-    } catch {}
-  };
+  // the session writes it (src/shared/playback/session.ts): throttled, on events, and on leave (`true`: a beacon)
+  const writeResume = (leaving = false) => session.writeResume(leaving);
+  session.resume = { videoId: video.id, duration: () => duration, fallbackPosition: () => R.current.lastPos };
 
   // ---- loading a Copy ----
   /** Attach Copy `id` under `token` (from `session.begin` in loadCopy): play/pause waits for its metadata. */
@@ -351,7 +334,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     session.stop(); // WEB_SETTINGS: the Copy id stays, so Retry reloads it
     r.hold = pos;
     r.wasPlaying = play;
-    r.resumeOn = false;
     dropLive();
     if (v) {
       v.pause();
@@ -373,7 +355,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     setRetrying(false);
     if (session.copyId !== id || phaseRef.current !== "homedown") return;
     if (!st?.connected) return say("Home Server unreachable", 2200);
-    r.resumeOn = resumeAllowed(!!PL.current.playlist);
     void loadCopy(id, r.hold, r.wasPlaying);
   };
 
@@ -436,7 +417,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     const r = R.current;
     const token = session.begin(id); // the Copy is named and "loading" now; it attaches once any Fallback is ready
     r.wasPlaying = play;
-    r.resumeOn = resumeAllowed(!!PL.current.playlist); // inside a Playlist no Resume position is ever written (spec 4.8)
+    session.allowResume(resumeAllowed(!!PL.current.playlist)); // inside a Playlist no Resume position is ever written (spec 4.8)
     setPrep(null);
     const c = playable(V.current).find((x) => x.id === id);
     // another Copy keeps the picked quality when it offers it, else plays at Original
@@ -471,7 +452,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     session.stop(); // WEB_SETTINGS: the Copy id stays
     r.hold = pos;
     r.wasPlaying = wasPlaying;
-    r.resumeOn = false;
     dropLive();
     if (v) {
       v.pause();
@@ -497,7 +477,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     session.setElement(vid.current); // the session listens for the metadata (the other media events are set up below)
     const c = bestCopy(copies);
     if (!c) {
-      r.resumeOn = false;
       r.hold = startPosition({ t: startT, resumeS: video.resumeS, durationS: video.durationS });
       session.show("unavailable");
     } else {
@@ -505,11 +484,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     }
     refocus();
     return () => {
-      session.close(); // stale loads and the Keyframe poll stop; the Resume write below still sees the last Copy
+      session.leave(); // leaving the Player (route change) writes the position; stale loads and the Keyframe poll stop
       clearTimeout(r.osdTimer);
       clearTimeout(r.flashTimer);
       clearTimeout(r.seekWrite);
-      writeResume(true); // leaving the Player (route change) writes the position
       dropLive();
       const v = vid.current;
       if (v) {
@@ -522,20 +500,15 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   // the TV moved the Resume position while this Player sat paused (the poll in Play.tsx brings it): follow it
   useEffect(() => {
-    const r = R.current;
-    const v = vid.current;
-    if (!session.started || !r.resumeOn || !v) return;
-    const to = adoptResume({ stored: video.resumeS, known: r.known, paused: v.paused, now: Date.now(), wroteAt: r.wroteAt });
+    const to = session.followResume(video.resumeS);
     if (to == null) return;
-    r.known = to;
     seekTo(to, "exact", undefined, false, true);
-    owner.current.adopted(); // its seek is not written back: that could overwrite a newer position from the other player
     say(`Resume moved to ${fmtClock(to)} by another player`, 2600);
   }, [video.resumeS]);
 
   // a Playlist starting (or ending) under a playing Video: no Resume writes from now on (spec 4.8)
   useEffect(() => {
-    if (session.started) R.current.resumeOn = resumeAllowed(!!playlist);
+    if (session.started) session.allowResume(resumeAllowed(!!playlist));
   }, [!!playlist]);
 
   // `?t=` changed while this Video is open (a Chapter row or result for the same Video): seek there
@@ -547,7 +520,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     }
     if (startT != null && session.started) {
       seekTo(startT, "exact", undefined, false, true);
-      owner.current.produced(); // the user picked that time: it is written
+      session.produced(); // the user picked that time: it is written
     }
   }, [startT]);
 
@@ -602,7 +575,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     if (mode === "keyframe" && session.keyframes) c = clampTime(keyframeSeekTarget(c, session.keyframes, from), dur);
     R.current.seekTarget = c;
     if (!internal) {
-      owner.current.produced(); // the user's seek: written
+      session.produced(); // the user's seek: written
       R.current.abArmed = abInside(R.current.ab, c); // a seek out of the A-B loop plays on from there
       R.current.clArmed = abInside(R.current.cl, c); // and so out of the Chapter loop
     }
@@ -660,7 +633,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
         if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
       },
       started: ({ at }) => {
-        r.resumeOn = resumeAllowed(!!PL.current.playlist);
+        session.allowResume(resumeAllowed(!!PL.current.playlist));
         r.lastPos = at;
         setTime(at);
         setBuffering(false);
@@ -671,7 +644,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       },
     };
     on("play", () => {
-      owner.current.produced();
+      session.produced();
       setPaused(false);
       // the Video resuming by any path (click on the frame, the ⏵ button) ends Studio playback: never both at once
       if (studioOn.current) void closeStudioRef.current();
@@ -686,7 +659,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     });
     on("pause", () => {
       setPaused(v.paused);
-      clock.current.stopped();
+      session.restartResumeClock();
       if (session.started) {
         r.lastPos = v.currentTime;
         writeResume();
@@ -754,7 +727,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
             if (!r.entryDone && !v.seeking) entryEnded();
           } else if (t < pl.entry.end - 0.5) r.entryDone = false;
         }
-        if (clock.current.tick(Date.now(), true)) writeResume();
+        session.tickResume();
       }
       const now = performance.now();
       if (now - lastUi >= 100) {

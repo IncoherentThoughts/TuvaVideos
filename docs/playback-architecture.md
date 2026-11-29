@@ -77,9 +77,14 @@ session.begin(copyId): token        // openCopy's first step (the Players no lon
 session.attach(target, token?)      // Copy at a position; play/pause waits for the metadata. No token: begins one
 session.load(token, { src?, keyframes? })  // source and Keyframe index for the attached Copy; no-op on a stale token
 session.setPending({ at, play, announce })  // where the next metadata starts (TV: a new element)
-session.stop()                      // nothing plays: token bumped, not started; TV also lets go of the Copy id (web: homedown)
+session.stop()                      // nothing plays: token bumped, not started; TV also lets go of the Copy id (web: homedown keeps it)
 session.release()                   // let go of the Copy id only (TV: a busy Live stream)
-session.show(phase)                 // a phase the session does not drive yet: "homedown" (web, #270)
+session.show(phase)                 // a phase the Player drives itself (TV "unavailable"); "homedown" is the session's
+
+// Home Server Copies (#270, web: settings.home)
+session.retryHome()                 // Retry on "homedown": ask again (`retrying`), load the same Copy at `hold` when it answers
+// a Home Server Copy's error asks the Home Server first (PlaybackServer.home); the 30 s health check runs by itself while one plays
+
 session.close()                     // leaving: token bumped, element events and subscribers dropped
 session.leave()                     // leaving with a Resume write (keepalive), then close()
 
@@ -106,16 +111,16 @@ interface PlaybackState {
   reconnecting: boolean       // a network or outage retry is under way (TV's "retrying…"); cleared at the metadata (#268)
   hold: number                // the place kept while nothing plays (unavailable, failed, homedown, busy) (#268)
   failedCopy: CopyDto | null  // "failed": the Copy that did not play (TV's codecs message) (#268)
+  homeName: string | null    // the Home Server's name as it last answered (#270)
+  retrying: boolean           // Retry on "homedown" is asking the Home Server (#270)
 }
 
 interface PlaybackHooks {     // the Player's duties, until what they serve moves in
   prime?(p)                   // at the metadata, before the start position: TV mutes, web sets volume, rate, aspect
   started?(p)                 // once "ready", before play(): time shown, TV's "Resuming at"
   playRefused?()              // play() refused: TV asks for Enter, web says "Press space to play"
-  starting?(copyId, copy)     // a load began (web: Resume allowed for the Playlist, no return value
-  load?({ copyId, copy, at, play, announce, token })  // per-load duties, and a file: attach(…, token) unless `live` (the session starts the Live stream itself)
+  load?({ copyId, copy, at, play, announce, token, live, src })  // per-load duties, and a file: attach(…, src, token) unless `live` (the session starts the Live stream itself)
   emptied?()                  // no Copy left, before the element is emptied: web drops hls.js; both show paused
-  mediaError?(copyId, at, play): boolean | Promise<boolean>  // web takes a Home Server Copy's (#270) errors; a Live stream's failure is the session's
   refreshed?(video)           // TV: the Video the session fetched after an error
 }
 
@@ -124,6 +129,8 @@ interface PlaybackServer {    // per side: src/web/playbackServer.ts, src/tv/pla
   video?(videoId)             // TV probe: refresh the Video
   fileStatus?(copyId); copyInfo?(copyId); prepare?(copyId, { sleep, cancelled, onProgress })  // web probe and Fallback wait
   live?(copyId, q): Promise<{ status: "ok" } | { status: "busy", holders } | { status: "refused", reason }>  // #269: web reads all three; TV only busy
+  fileUrl?(copyId)            // web: a Copy's file URL (negative id: /home/…), handed to hooks.load as `src` (#270)
+  home?(): Promise<{ connected, server }>  // web: the Home Server's health now; rejects when this machine's server does not answer
 }
 
 interface LiveElement {       // per side, the element side of a Live stream: src/web/playbackLive.ts (hls.js / native), src/tv/playbackLive.ts (src)
@@ -138,6 +145,8 @@ interface CopyRules {         // per side: src/web/playbackCopies.ts, src/tv/pla
 ```
 
 **`preparing` and TV's `remux` are two phases.** Web `preparing` is a Fallback being made, with progress, and moves on by itself. TV's `remux` was a Copy that needs a Live stream the server cannot make right now (busy), asked again on each library poll; it is `busy` now (a rename, same behaviour). The TV has no `preparing`: its server makes Fallbacks at scan time.
+
+**Home Server Copies (#270).** With `settings.home` (web), an element error on a Copy with a negative id (a Live stream's failure too) asks the Home Server first (`PlaybackServer.home`, which is `api.pingHome`). The Copy changed meanwhile: dropped. Answering: the Copy itself is broken, so the retry policy goes on. Not answering (or this machine's own server not answering): a usable Copy on this Mac takes over at the same place and play state (`homeDropAction`, over `CopyRules.copies`, never a failed Copy); otherwise `holdHomeDown` writes Resume (the adapter queues it while the Home Server is away), stops, keeps the place, empties the element and shows `homedown`, with the Copy id kept. `retryHome()` asks again and loads that Copy at `hold` when it answers. The health check is a loop on the session's clock every `home.checkMs` (30 s) while the shown Copy is a Home Server Copy and the phase is not `homedown`; it starts over when either changes, ignores a failed ask, and ends at `close()`. Negative ids are routed to `/home/…` in the web adapter (`keyframes`, `fileUrl`, `live`, `fileStatus`, `copyInfo`, `prepare`) and `webLiveElement`; Resume naming a Home Server Copy stays `resumeNamesHomeCopy`. TV has no `home` setting: a negative id there is an ordinary Copy.
 
 **Hooks, not reports.** The Map says no per-event callbacks for reporting; the hooks are not reports but element and screen duties that belong to pieces not moved yet (Audio settings, the Live stream, Home Server Copies, the OSD). #269–#271 shrink them. `quality` and `busy` (text) join `PlaybackState` with #269.
 
@@ -160,7 +169,7 @@ Every answer is checked against the load token taken at the error: a newer load,
 | #267 Resume (done) | `writeResume`, leave/hidden beacon, `resumeOn`, `adoptResume` | `writeResume`, `adoptTo`, `resumeAllowed` check |
 | #268 failover (done) | `onMediaError`, `lose`, `pickCopy`, `prepare`, `loadCopy`, open, the library-poll effect | `onError` (`playRetry.ts`), `lose`, `pickCopy`, open, the library-poll effect (but `busy`) |
 | #269 Live stream (done) | `pickQuality`, `onLiveError`, `dropLive`, the Live half of `attach` and `mediaError` (now `session.pickQuality`, `LiveElement`) | `pickQuality`, the Live half of `attach` (now the session); the library effect still rechecks `busy` |
-| #270 Home Server | `homeDropped`, `holdHomeDown`, `retryHome`, the Home half of `mediaError`, negative-id routing | — |
+| #270 Home Server (done) | `homeDropped`, `holdHomeDown`, `retryHome`, the health check, the Home half of `mediaError`, negative-id routing (now `session.retryHome`, `settings.home`, `PlaybackServer.home`/`fileUrl`) | — |
 
 Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlist control, Studio playback, screenshots, Audio settings, views counted.
 
@@ -173,7 +182,7 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 | A lost Copy on a library poll (`loseOnlyWhenReady`) | lost in any phase but unavailable/failed | lost only once `ready` |
 | A Copy back after "unavailable" (`copiesChanged(video, play?)`) | plays as the last load did (`wasPlaying`) | plays if not paused or the pending play said so (the TV passes it) |
 | Copy ranking (`CopyRules`) | this Mac's usable Copies, then the Home Server's (`preferredCopies`, `bestCopy`/`nextCopy`) | `pickPlayable`: as-is before Live stream, local first |
-| Home Server Copies | on (negative Copy ids, routed to `/home/…`) | off |
+| Home Server Copies (`home`) | on: negative Copy ids, routed to `/home/…` by the adapter (`fileUrl`, `keyframes`, `live`, …); the Home Server asked after an error (`PlaybackServer.home`); a health check every 30 s (`home.checkMs`) | off |
 | Home Server Copy in a Resume write (`resumeNamesHomeCopy`) | `copyId: null` | names the Copy (TV has no Home Server Copies yet) |
 | Leaving the page | `sendBeacon` | the keepalive `fetch` every TV write uses |
 | Message wording (`CopyRules`) | "Switching to local/Home Server Copy · mp4 · 1080p" (2.2 s); "Copy: …"; "Copy available again · …" (2.2 s) | "Switching to local Copy · mp4 · h264 aac · 1080p" (3 s); "Copy: … · local"; "Copy available again · …" (2.6 s) |

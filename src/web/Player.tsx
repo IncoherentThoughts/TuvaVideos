@@ -150,10 +150,6 @@ const PAUSE_ICON = (
   </svg>
 );
 
-/** A Copy's routes by its id in the list (a Home Server Copy's is its id there, negated). */
-const routes = (id: number) => copyRoutes(id < 0 ? { id, homeId: -id } : { id });
-/** The health check while a Home Server stream plays (home-server-spec 9). */
-const HOME_CHECK_MS = 30_000;
 
 export function Player({ video, startT, chapters, onStep, onAddChapter, onChapterLoop, onTime, ctl, studioSongs, stateOpen, onVideo, onStateToggle, onLyricsToggle, stateHost, audioOpen, onAudioToggle, audioSettings, playlist = null, entry = null, onPlaylistNext, onPlaylistPrev, onPlaylistShuffle, onPlaylistRepeat, onPlaylistEnded, onPlaylistPanelToggle, playlistPanelOpen, onPlaylistWiden }: Props) {
   const box = useRef<HTMLDivElement>(null);
@@ -171,8 +167,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const copyId = ps.shownId;
   const phaseRef = useRef<Phase>("loading");
   phaseRef.current = phase;
-  const [retrying, setRetrying] = useState(false);
-  const [homeName, setHomeName] = useState<string | null>(null);
   const [time, setTime] = useState(0);
   const [bufEnd, setBufEnd] = useState(0);
   const [paused, setPaused] = useState(true);
@@ -257,6 +251,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // ---- Resume (spec 4.3) ----
   // the session writes it (src/shared/playback/session.ts): throttled, on events, and on leave (`true`: a beacon)
   const writeResume = (leaving = false) => session.writeResume(leaving);
+  session.allowResume(resumeAllowed(!!playlist)); // inside a Playlist no Resume position is ever written (spec 4.8)
   session.resume = { videoId: video.id, duration: () => duration, fallbackPosition: () => R.current.lastPos };
 
   // ---- loading a Copy ----
@@ -264,58 +259,13 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // calls `attach` (the `load` hook) to give the element the Copy, a file or a Live stream.
   /** Attach Copy `id` under `token` (from the session's load): play/pause waits for its metadata. */
   // A Live stream is the session's (it starts it through `webLive`, hls.js or the browser's HLS); this gives a file.
-  const attach = (id: number, at: number, play: boolean, token: number, live: boolean) => {
+  const attach = (id: number, at: number, play: boolean, token: number, live: boolean, src: string | undefined) => {
     if (!vid.current) return;
     if (!live && session.attach({ copyId: id, at, play }, token) == null) return;
     R.current.seekTarget = null;
     throttle.current.reset();
     // the session asks for the Keyframe index, polling while the Copy is indexed
-    if (!live) session.load(token, { src: routes(id).file, keyframes: "poll" });
-  };
-
-  /**
-   * A Home Server Copy stopped (home-server-spec 9): ask the Home Server now. Unreachable and no usable Copy on this Mac:
-   * the play pauses on "Home Server unreachable" with Retry, its place kept, and no failover (true). Otherwise false and
-   * the caller goes on (a broken Copy fails over as before; a local Copy takes over when there is one).
-   */
-  const homeDropped = async (id: number, pos: number, play: boolean): Promise<boolean> => {
-    const st = await api.pingHome().catch(() => null);
-    if (st?.server) setHomeName(st.server);
-    if (session.copyId !== id) return true;
-    if (st?.connected) return false;
-    if (homeDropAction(playable(V.current), id, session.failed, false) === "failover") {
-      session.lose(id, false, pos, play);
-      return true;
-    }
-    holdHomeDown(pos, play);
-    return true;
-  };
-
-  const holdHomeDown = (pos: number, play: boolean) => {
-    const v = vid.current;
-    writeResume(); // goes to the outbox while the Home Server is away (home-server-spec 6.1)
-    session.stop(); // WEB_SETTINGS: the Copy id stays, so Retry reloads it
-    session.keep(pos, play);
-    if (v) {
-      v.pause();
-      v.removeAttribute("src");
-      v.load();
-    }
-    setPaused(true);
-    setBuffering(false);
-    session.show("homedown");
-  };
-
-  /** Retry on the "Home Server unreachable" overlay: ask again, and load the same Copy at the kept place when it answers. */
-  const retryHome = async () => {
-    const id = session.copyId;
-    if (id == null || retrying) return;
-    setRetrying(true);
-    const st = await api.pingHome().catch(() => null);
-    setRetrying(false);
-    if (session.copyId !== id || phaseRef.current !== "homedown") return;
-    if (!st?.connected) return say("Home Server unreachable", 2200);
-    void session.openCopy(id, session.state.hold, session.wasPlaying);
+    if (!live && src) session.load(token, { src, keyframes: "poll" });
   };
 
   // the Player's part of each load the session starts (WEB_SETTINGS: a Fallback is waited out between starting and load)
@@ -330,7 +280,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
     },
     started: ({ at }) => {
-      session.allowResume(resumeAllowed(!!PL.current.playlist));
       R.current.lastPos = at;
       setTime(at);
       setBuffering(false);
@@ -339,11 +288,11 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       setPaused(true);
       say("Press space to play", 3000);
     },
-    starting: () => session.allowResume(resumeAllowed(!!PL.current.playlist)), // inside a Playlist no Resume position is ever written (spec 4.8)
-    load: ({ copyId: id, at, play, token, live }) => attach(id, at, play, token, live),
-    emptied: () => setPaused(true),
-    // a Home Server Copy asks the Home Server first (#270); a Live stream's failure is the session's (it falls back to Original)
-    mediaError: (id, pos, play) => (id < 0 ? homeDropped(id, pos, play) : false),
+    load: ({ copyId: id, at, play, token, live, src }) => attach(id, at, play, token, live, src),
+    emptied: () => {
+      setPaused(true);
+      setBuffering(false);
+    },
   };
 
   // open: pick the Preferred Copy and start at ?t= or the Resume position
@@ -378,11 +327,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     say(`Resume moved to ${fmtClock(to)} by another player`, 2600);
   }, [video.resumeS]);
 
-  // a Playlist starting (or ending) under a playing Video: no Resume writes from now on (spec 4.8)
-  useEffect(() => {
-    if (session.started) session.allowResume(resumeAllowed(!!playlist));
-  }, [!!playlist]);
-
   // `?t=` changed while this Video is open (a Chapter row or result for the same Video): seek there
   useEffect(() => {
     const r = R.current;
@@ -398,26 +342,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   // the library poll: a Root unmounting under the playing Copy, or a Copy coming back after "unavailable"
   useEffect(() => session.copiesChanged(video), [video, copyId, phase]);
-
-  // the Home Server health check while a Home Server Copy plays (home-server-spec 9): every 30 s
-  useEffect(() => {
-    if (copyId == null || copyId >= 0 || phase === "homedown" || phase === "unavailable" || phase === "failed") return;
-    const id = copyId;
-    const t = setInterval(() => {
-      void api.pingHome().then((st) => {
-        if (st.server) setHomeName(st.server);
-        const r = R.current;
-        if (st.connected || session.copyId !== id || phaseRef.current === "homedown") return;
-        const v = vid.current;
-        if (!v) return;
-        const pos = v.readyState > 0 ? v.currentTime : r.lastPos;
-        const play = !v.paused;
-        if (homeDropAction(playable(V.current), id, session.failed, false) === "failover") session.lose(id, false, pos, play);
-        else holdHomeDown(pos, play);
-      }, () => {});
-    }, HOME_CHECK_MS);
-    return () => clearInterval(t);
-  }, [copyId, phase === "homedown"]);
 
   // ---- seeking ----
   type SeekMode = "exact" | "keyframe";
@@ -916,10 +840,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
             <div class="card">
               <h3>Home Server unreachable</h3>
               <p>
-                {homeName ?? video.home?.server ?? "The Home Server"} does not answer (Tailscale up on both Macs?). Your place, <span class="mono">{fmtClock(ps.hold)}</span>, is kept.
+                {ps.homeName ?? video.home?.server ?? "The Home Server"} does not answer (Tailscale up on both Macs?). Your place, <span class="mono">{fmtClock(ps.hold)}</span>, is kept.
               </p>
-              <button class="btn" data-keep-focus="" disabled={retrying} onClick={() => void retryHome()}>
-                {retrying ? "Trying…" : "Retry"}
+              <button class="btn" data-keep-focus="" disabled={ps.retrying} onClick={() => void session.retryHome()}>
+                {ps.retrying ? "Trying…" : "Retry"}
               </button>
             </div>
           </div>

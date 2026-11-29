@@ -372,16 +372,4 @@ describe("web: the 503 path (WEB_SETTINGS.retry)", () => {
     r.el.metadata();
     expect(r.session.phase).toBe("ready");
   });
-
-  test("the Player takes its own errors first (a Live stream, a Home Server Copy)", async () => {
-    const r = rig(WEB_SETTINGS);
-    await playing(r, videoOf([copyOf(1)]));
-    const took: [number, number, boolean][] = [];
-    r.session.hooks.mediaError = (id, at, play) => (took.push([id, at, play]), true);
-    r.el.currentTime = 9;
-    r.el.fail(NETWORK);
-    await flush();
-    expect(took).toEqual([[1, 9, true]]);
-    expect(r.server.fileAsks).toEqual([]);
-  });
 });

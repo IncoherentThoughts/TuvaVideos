@@ -4,16 +4,15 @@
 // In it: the load token, attaching a Copy at a position (play/pause pending until its metadata), the Keyframe index
 // poll (#266), Resume writes (#267), opening a Video, the retry policy and Copy failover (#268), and the Live stream
 // lifecycle (#269): starting one, the quality pick, a busy server, a failed stream falling back to Original, and
-// dropping it. Home Server Copies (#270) still live in the Player: the `load` hook gives the element a file, and the
-// `mediaError` hook takes the errors a Home Server Copy owns. The element side of a Live stream (hls.js, native HLS)
-// is a `LiveElement` the Player supplies.
+// dropping it, and Home Server Copies (#270, web only): the Home Server dropping mid-play, the hold, Retry and the 30 s
+// health check. The element side of a Live stream (hls.js, native HLS) is a `LiveElement` the Player supplies.
 
-import { needsPrepare, readPrepare } from "../copies"
+import { homeDropAction, needsPrepare, readPrepare } from "../copies"
 import { busyMessage, keepQuality, liveSegmentStarts, qualityLabel, type LiveQuality } from "../liveQuality"
 import { clampTime } from "../playerMath"
 import { RESUME_INTERVAL_MS, ResumeClock, ResumeOwner, adoptResume, storedResume } from "../resume"
 import type { CopyDto, VideoDto } from "../types"
-import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, plainCopyRules, realClock, type Clock, type CopyRules, type LiveAnswer, type LiveElement, type PlaybackServer, type PlaybackSettings, type Said, type VideoPort } from "./ports"
+import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, plainCopyRules, realClock, type Clock, type CopyRules, type LiveAnswer, type LiveElement, type PlaybackServer, type HomeReach, type PlaybackSettings, type Said, type VideoPort } from "./ports"
 import { onPlayError, type PlayErrorAction } from "./retry"
 
 /**
@@ -43,9 +42,13 @@ export interface PlaybackState {
   quality: LiveQuality
   /** `busy`: who holds the server's Live streams, worded ("The server is busy streaming to …"); null otherwise. */
   busy: string | null
+  /** The Home Server's name as it last answered a check; null until it has (web "Home Server unreachable"). */
+  homeName: string | null
+  /** Retry on "homedown" is asking the Home Server (the button reads "Trying…"). */
+  retrying: boolean
 }
 
-export const initialPlaybackState = (): PlaybackState => ({ phase: "loading", copyId: null, shownId: null, keyframes: null, preparing: null, reconnecting: false, hold: 0, failedCopy: null, quality: "orig", busy: null })
+export const initialPlaybackState = (): PlaybackState => ({ phase: "loading", copyId: null, shownId: null, keyframes: null, preparing: null, reconnecting: false, hold: 0, failedCopy: null, quality: "orig", busy: null, homeName: null, retrying: false })
 
 /** What the `load` hook is given: give the element this Copy under `token`. */
 export interface CopyLoad {
@@ -58,6 +61,8 @@ export interface CopyLoad {
   token: number
   /** The Copy plays as a Live stream: the session starts it itself after this hook; the hook gives no file. */
   live: boolean
+  /** The Copy's file as the server routes it (`PlaybackServer.fileUrl`: a Home Server Copy's is under `/home/…`); undefined without one. */
+  src?: string
 }
 
 /** Where the next metadata puts the playhead, and whether it then plays. `announce`: say "Resuming at" (TV). */
@@ -88,11 +93,6 @@ export interface PlaybackHooks {
   started?(p: Pending): void
   playRefused?(): void
   /**
-   * A Copy is starting (the load has begun, before any Fallback wait): the Player's per-load duties (web: Resume
-   * allowed or not for the Playlist).
-   */
-  starting?(copyId: number, copy: CopyDto | undefined): void
-  /**
    * Every load the session starts ends here, under `l.token`: the Player's per-load duties (the seek throttle) and,
    * unless `l.live`, giving the element the Copy's file through `attach({ ..., src, keyframes: "poll" }, token)`. A
    * Live stream is started by the session itself afterwards.
@@ -100,11 +100,6 @@ export interface PlaybackHooks {
   load?(l: CopyLoad): void
   /** No Copy is left: the Player's duties before the element is emptied (both show paused). */
   emptied?(): void
-  /**
-   * An element error the Player takes itself, before the session asks why (web: a Home Server Copy's while the Home
-   * Server is away, #270). True: handled, the session does nothing more.
-   */
-  mediaError?(copyId: number, at: number, play: boolean): boolean | Promise<boolean>
   /** The session refreshed the Video after an error (TV): the Player shows the fresh one. */
   refreshed?(video: VideoDto): void
 }
@@ -168,6 +163,8 @@ export class PlaybackSession {
   private readonly resumeClock = new ResumeClock(RESUME_INTERVAL_MS)
   private readonly owner = new ResumeOwner()
   private resumeOn = true
+  private healthKey = "" // what the running health check was started for
+  private healthGen = 0
   private known: number | null
   private wroteAt = Number.NEGATIVE_INFINITY
   private readonly onMeta = () => this.metadata()
@@ -275,7 +272,6 @@ export class PlaybackSession {
     const copy = this.find(copyId)
     // another Copy keeps the picked quality when it offers it, else plays at Original (home-server-spec 7.1)
     if (copy) this.set({ quality: keepQuality(this.s.quality, copy.width, copy.height) })
-    this.hooks.starting?.(copyId, copy)
     const live = this.isLive(copy, this.s.quality) // a Live stream is made from the file itself: no Fallback to wait for
     if (this.settings.prepareFallbacks && !live && (o.prepare || (copy && needsPrepare(copy)))) {
       const ok = await this.prepare(copyId, token)
@@ -283,7 +279,7 @@ export class PlaybackSession {
       if (!ok) return this.lose(copyId, true, at, play)
     }
     this.liveEl?.stop() // an earlier Live stream is let go before the element gets another source
-    const l: CopyLoad = { copyId, copy, at, play, announce: o.announce ?? false, token, live }
+    const l: CopyLoad = { copyId, copy, at, play, announce: o.announce ?? false, token, live, src: this.server.fileUrl?.(copyId) }
     this.hooks.load?.(l)
     if (live) this.startLive(l, this.s.quality)
   }
@@ -428,9 +424,105 @@ export class PlaybackSession {
     this.set({ copyId: null })
   }
 
-  /** Show a phase the session does not drive yet: `homedown` (web, #270). */
+  /** Show a phase the session does not drive: the Player's own ("unavailable" and "homedown" are the session's). */
   show(phase: PlaybackPhase) {
     this.set({ phase })
+  }
+
+  // ---- Home Server Copies (#270, `settings.home`: web) ----
+  /**
+   * Retry on "Home Server unreachable": ask again (`retrying` meanwhile), and when it answers load the same Copy at the
+   * kept place, playing as it was. Still away: said, and the overlay stays. A Retry that comes back after the Copy or
+   * the phase moved on does nothing.
+   */
+  async retryHome() {
+    const id = this.s.copyId
+    if (!this.settings.home || id == null || this.s.retrying) return
+    this.set({ retrying: true })
+    const st = await this.reach()
+    this.set({ retrying: false })
+    if (this.closed || this.s.copyId !== id || this.s.phase !== "homedown") return
+    if (!st?.connected) return this.say("Home Server unreachable", 2200)
+    void this.openCopy(id, this.s.hold, this.play0)
+  }
+
+  /** Ask the Home Server now; a machine that cannot even ask counts as not answering. */
+  private async reach(): Promise<HomeReach | null> {
+    return (await this.server.home?.().catch(() => null)) ?? null
+  }
+
+  /**
+   * A Home Server Copy stopped (home-server-spec 9): ask the Home Server now. True: handled, nothing more to do (the
+   * Copy changed meanwhile, the Home Server is away and there is a Copy on this Mac to fail over to, or the play is held
+   * on "homedown"). False: the Home Server answers, so the Copy itself is broken and the usual retry and failover go on.
+   * Not a Home Server Copy (or `settings.home` off): false at once.
+   */
+  private async homeDropped(copyId: number, pos: number, play: boolean): Promise<boolean> {
+    if (!this.settings.home || copyId >= 0) return false
+    const st = await this.reach()
+    if (st?.server) this.set({ homeName: st.server })
+    if (this.closed || this.s.copyId !== copyId) return true
+    if (st?.connected) return false
+    this.homeAway(copyId, pos, play)
+    return true
+  }
+
+  /** The Home Server does not answer under Copy `copyId`: a usable Copy on this Mac takes over, else the play is held. */
+  private homeAway(copyId: number, pos: number, play: boolean) {
+    const ranked = this.video ? this.rules.copies(this.video) : []
+    if (homeDropAction(ranked, copyId, this.failedIds, false) === "failover") this.lose(copyId, false, pos, play)
+    else this.holdHomeDown(pos, play)
+  }
+
+  /**
+   * Pause on "Home Server unreachable" with the place kept and no failover. The Resume write goes to the outbox while the
+   * Home Server is away (home-server-spec 6.1); the element is emptied; Retry reloads this Copy (`releaseCopyOnStop`
+   * false keeps its id).
+   */
+  private holdHomeDown(pos: number, play: boolean) {
+    const el = this.el
+    this.writeResume()
+    this.stop()
+    this.keep(pos, play)
+    this.hooks.emptied?.()
+    if (el) {
+      el.pause()
+      el.removeAttribute("src")
+      el.load()
+    }
+    this.set({ phase: "homedown" })
+  }
+
+  /**
+   * The health check (home-server-spec 9): while a Home Server Copy plays, ask the Home Server every `checkMs`. It runs
+   * while the shown Copy is a Home Server Copy and the phase is not "homedown"; it starts over when either changes, and
+   * does not start on "unavailable" or "failed".
+   */
+  private syncHealth() {
+    const h = this.settings.home
+    const id = this.s.shownId
+    const on = !!h && !this.closed && id != null && id < 0 && this.s.phase !== "homedown"
+    const key = on ? `${id}` : ""
+    if (key === this.healthKey) return
+    this.healthKey = key
+    const gen = ++this.healthGen
+    if (!on || this.s.phase === "unavailable" || this.s.phase === "failed") return
+    void this.healthLoop(gen, id!, h!.checkMs)
+  }
+
+  private async healthLoop(gen: number, copyId: number, ms: number) {
+    for (;;) {
+      await this.clock.sleep(ms)
+      if (gen !== this.healthGen) return
+      const st = await this.server.home?.().catch(() => undefined)
+      if (st === undefined || gen !== this.healthGen) continue // this machine's server did not answer: ask again next time
+      if (st?.server) this.set({ homeName: st.server })
+      const el = this.el
+      if (st?.connected || this.s.copyId !== copyId || this.s.phase === "homedown" || !el) continue
+      const pos = el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0)
+      this.homeAway(copyId, pos, !el.paused)
+      if (gen !== this.healthGen) return
+    }
   }
 
   // ---- Resume (spec 4.3) ----
@@ -509,6 +601,7 @@ export class PlaybackSession {
   close() {
     this.tok++
     this.closed = true
+    this.healthGen++
     this.liveEl?.stop()
     this.setElement(null)
     this.listeners.clear()
@@ -517,6 +610,7 @@ export class PlaybackSession {
   // ---- inside ----
   private set(p: Partial<PlaybackState>) {
     this.s = { ...this.s, ...p }
+    this.syncHealth()
     for (const l of [...this.listeners]) l(this.s)
   }
 
@@ -579,7 +673,7 @@ export class PlaybackSession {
     if (!this.settings.live.fallsBackToOriginal || this.s.copyId !== copyId || this.s.quality !== q || !el) return
     const pos = this.isStarted ? el.currentTime : this.pend.at
     const play = this.isStarted ? !el.paused : this.pend.play
-    if (this.hooks.mediaError && (await this.hooks.mediaError(copyId, pos, play))) return
+    if (await this.homeDropped(copyId, pos, play)) return
     await this.fallBackToOriginal(copyId, q, pos, play)
   }
 
@@ -637,7 +731,7 @@ export class PlaybackSession {
     const code = el.error?.code ?? null
     const pos = this.isStarted ? el.currentTime : this.pend.at
     const play = this.isStarted ? !el.paused : this.pend.play
-    if (this.hooks.mediaError && (await this.hooks.mediaError(id, pos, play))) return
+    if (await this.homeDropped(id, pos, play)) return
     if (!this.isCurrent(token)) return
     if (this.settings.live.fallsBackToOriginal && this.s.quality !== "orig") return void this.fallBackToOriginal(id, this.s.quality, pos, play)
     const p = this.settings.retry

@@ -2,7 +2,7 @@
 // an in-memory server, and a manual clock. No DOM library.
 
 import type { LiveQuality } from "../../src/shared/liveQuality";
-import type { Clock, LiveAnswer, LiveElement, PlaybackServer, PrepareWait, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
+import type { Clock, HomeReach, LiveAnswer, LiveElement, PlaybackServer, PrepareWait, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
 import type { PrepareResult } from "../../src/shared/prepare";
 import type { CopyDto, KeyframeStatusDto, VideoDto } from "../../src/shared/types";
 
@@ -101,6 +101,9 @@ export class MemoryServer implements PlaybackServer {
   /** Live streams: the answers per Copy, in order, the last repeating (default ok); every ask is recorded as "id@q". */
   private readonly liveAnswers = new Map<number, LiveAnswer[]>();
   readonly liveAsks: string[] = [];
+  /** Web: what the Home Server answers a health check (`"throw"`: this machine's own server does not answer); every ask is counted. */
+  homeReach: HomeReach | "throw" = { connected: true, server: "Mac mini" };
+  homeAsks = 0;
   /** Calls held until `release()`, when set: a slow server. */
   hold = false;
   private held: (() => void)[] = [];
@@ -124,6 +127,13 @@ export class MemoryServer implements PlaybackServer {
     const list = this.liveAnswers.get(copyId) ?? [{ status: "ok" }];
     const a = list.length > 1 ? list.shift()! : list[0]!;
     return this.slow(() => Promise.resolve(a));
+  }
+  fileUrl(copyId: number): string {
+    return `/f/${copyId}`;
+  }
+  home(): Promise<HomeReach> {
+    this.homeAsks++;
+    return this.slow(() => (this.homeReach === "throw" ? Promise.reject(new Error("unreachable")) : Promise.resolve(this.homeReach as HomeReach)));
   }
   setFileStatus(copyId: number, ...s: (number | null)[]) {
     this.statuses.set(copyId, s);

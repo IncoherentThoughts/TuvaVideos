@@ -1,8 +1,9 @@
 // Fakes for the Playback session's ports (src/shared/playback/ports.ts): a video element that emits events on command,
 // an in-memory server, and a manual clock. No DOM library.
 
-import type { Clock, PlaybackServer, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
-import type { KeyframeStatusDto } from "../../src/shared/types";
+import type { Clock, PlaybackServer, PrepareWait, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
+import type { PrepareResult } from "../../src/shared/prepare";
+import type { CopyDto, KeyframeStatusDto, VideoDto } from "../../src/shared/types";
 
 type Listener = (e: Event) => void;
 
@@ -33,6 +34,13 @@ export class FakeVideo implements VideoPort {
     this.calls.push(`load ${this.src}`);
     this.readyState = 0;
     this.error = null;
+  }
+  getAttribute(_name: "src"): string | null {
+    return this.src || null;
+  }
+  removeAttribute(_name: "src") {
+    this.calls.push("empty");
+    this.src = "";
   }
   addEventListener(type: string, l: Listener) {
     let s = this.on.get(type);
@@ -77,6 +85,18 @@ export class MemoryServer implements PlaybackServer {
   /** Every Resume write, in order; `leaving` is what the page-leave beacon / keepalive would carry. */
   readonly resumes: (ResumeWrite & { leaving: boolean })[] = [];
   private readonly answers = new Map<number, (KeyframeStatusDto | "throw")[]>();
+  /** TV probe: the Video `video()` answers with; `down`: the server does not answer. Every ask is recorded. */
+  videoAnswer: VideoDto | null = null;
+  down = false;
+  readonly videoAsks: string[] = [];
+  /** Web probe: the file's status per Copy, in order, the last repeating (default 200); null: nothing answers. */
+  private readonly statuses = new Map<number, (number | null)[]>();
+  readonly fileAsks: number[] = [];
+  /** Web: `GET /api/copies/:id` per Copy (default null). */
+  readonly infos = new Map<number, CopyDto | null>();
+  /** Web: how each Fallback wait ends, in order, the last repeating (default "ready"); it reports 0.5 and sleeps 700 ms first. */
+  prepareResults: PrepareResult[] = ["ready"];
+  readonly prepareAsks: number[] = [];
   /** Calls held until `release()`, when set: a slow server. */
   hold = false;
   private held: (() => void)[] = [];
@@ -91,6 +111,34 @@ export class MemoryServer implements PlaybackServer {
   }
   saveResume(w: ResumeWrite, leaving: boolean) {
     this.resumes.push({ ...w, leaving });
+  }
+  setFileStatus(copyId: number, ...s: (number | null)[]) {
+    this.statuses.set(copyId, s);
+  }
+  video(videoId: string): Promise<VideoDto | null> {
+    this.videoAsks.push(videoId);
+    return this.slow(() => (this.down ? Promise.reject(new Error("unreachable")) : Promise.resolve(this.videoAnswer)));
+  }
+  fileStatus(copyId: number): Promise<number | null> {
+    this.fileAsks.push(copyId);
+    const list = this.statuses.get(copyId) ?? [200];
+    const a = list.length > 1 ? list.shift()! : list[0]!;
+    return this.slow(() => Promise.resolve(a));
+  }
+  copyInfo(copyId: number): Promise<CopyDto | null> {
+    return Promise.resolve(this.infos.get(copyId) ?? null);
+  }
+  async prepare(copyId: number, w: PrepareWait): Promise<PrepareResult> {
+    this.prepareAsks.push(copyId);
+    const list = this.prepareResults;
+    const res = list.length > 1 ? list.shift()! : list[0]!;
+    w.onProgress(0.5);
+    await w.sleep(700);
+    return w.cancelled() ? "cancelled" : res;
+  }
+  private slow<T>(answer: () => Promise<T>): Promise<T> {
+    if (!this.hold) return answer();
+    return new Promise((res, rej) => this.held.push(() => void answer().then(res, rej)));
   }
   keyframes(copyId: number): Promise<KeyframeStatusDto> {
     this.asked.push(copyId);
@@ -130,6 +178,20 @@ export class ManualClock implements Clock {
     this.t = end;
     await flush();
   }
+}
+
+/** A Copy as the server sends it: Available, local, plays as-is everywhere; `o` overrides. */
+export function copyOf(id: number, o: Partial<CopyDto> = {}): CopyDto {
+  return {
+    id, rootKind: "local", size: 1000, container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920, height: 1080, durationS: 600,
+    rFrameRate: "30/1", frameRate: 30, available: true, missing: false, playback: "native", tv: { decision: null, order: "file" },
+    fallback: { state: "none" }, url: `/api/copies/${id}/file`, path: `/r/${id}.mp4`, ...o,
+  };
+}
+
+/** A Video with these Copies (only what playback reads is filled in). */
+export function videoOf(copies: CopyDto[], o: Partial<VideoDto> = {}): VideoDto {
+  return { id: "v1", copies, homeCopies: [], resumeS: null, durationS: 600, ...o } as unknown as VideoDto;
 }
 
 /** Let pending promise callbacks run. */

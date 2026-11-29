@@ -208,17 +208,18 @@ describe("the load token", () => {
     expect(next.currentTime).toBe(4);
   });
 
-  test("events the session does not handle yet (playing, error with a code, ended) change nothing", () => {
+  test("events the session does not handle (playing, ended) change nothing; errors are its own (#268)", () => {
     const { el, session, seen } = rig();
     session.attach({ copyId: 1, at: 0, play: true, src: "/a" });
     el.metadata();
     const n = seen.length;
     el.playing();
-    el.fail(2);
-    expect(el.error?.code).toBe(2);
     el.ended();
     expect(seen.length).toBe(n);
-    expect(session.phase).toBe("ready"); // retry and failover stay in the Players until #268
+    expect(session.phase).toBe("ready");
+    expect(el.listenerCount("error")).toBe(1);
+    session.close();
+    expect(el.listenerCount("error")).toBe(0);
   });
 });
 

@@ -4,15 +4,14 @@
 // (one decoded frame instead of a GOP); Shift-arrows, frame steps, Chapters, `?t=` and Resume are exact.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
-import { bestCopy, copyRoutes, homeDropAction, liveRoute, needsPrepare, nextCopy, readPrepare } from "../shared/copies";
+import { copyRoutes, homeDropAction, liveRoute } from "../shared/copies";
 import { busyMessage, keepQuality, liveSegmentStarts, qualityLabel, readBusy, type LiveQuality } from "../shared/liveQuality";
 import { attachLive, type LiveSource } from "./hlsPlay";
 import { QualityPicker } from "./QualityPicker";
-import { preferredCopies } from "../server/ranking";
-import { awaitCopy } from "../shared/prepare";
-import { PlaybackSession, type PlaybackPhase, type PlaybackState } from "../shared/playback/session";
+import { PlaybackSession, initialPlaybackState, type PlaybackPhase, type PlaybackState } from "../shared/playback/session";
 import { WEB_SETTINGS } from "../shared/playback/ports";
 import { webPlaybackServer } from "./playbackServer";
+import { playable, webCopyRules } from "./playbackCopies";
 import { dispatchKey, type PlayerAction } from "../shared/keymap";
 import {
   AB_OFF, FALLBACK_FPS, abInside, chapterAtTime, chapterLoopSpan, abLoopTarget, abToggle, chapterStepTarget, clampTime, fmtClock, frameNumber, frameStepTarget, keyframeSeekTarget, speedBy, storedLoop, volumeBy, type AbLoop,
@@ -20,8 +19,8 @@ import {
 import { startPosition } from "../shared/resume";
 import { SeekThrottle } from "../shared/seekThrottle";
 import { studioRoute, type SongStudioDto } from "../shared/studio";
-import type { CopyDto, VideoDto } from "../shared/types";
-import { CopyPicker, copyLabel } from "./CopyPicker";
+import type { VideoDto } from "../shared/types";
+import { CopyPicker } from "./CopyPicker";
 import { StripFrame, Timeline, type ChapterMark } from "./Timeline";
 import { StudioBar, type StudioCtl } from "./Studio";
 import { StatePanel } from "./StatePanel";
@@ -110,8 +109,6 @@ interface Props {
 // Volume and mute survive stepping from one Video to the next within a page session (not persisted).
 const audio = { volume: 1, muted: false };
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
 const VOL_ICON = {
   off: (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -154,8 +151,6 @@ const PAUSE_ICON = (
   </svg>
 );
 
-/** The Copies this play may use, best first (home-server-spec §5.3): this Mac's usable ones, then the Home Server's. */
-const playable = (v: Pick<VideoDto, "copies" | "homeCopies">): CopyDto[] => preferredCopies(v.copies, v.homeCopies ?? []);
 /** A Copy's routes by its id in the list (a Home Server Copy's is its id there, negated). */
 const routes = (id: number) => copyRoutes(id < 0 ? { id, homeId: -id } : { id });
 const liveOf = (id: number, q: LiveQuality) => liveRoute(id < 0 ? { id, homeId: -id } : { id }, q);
@@ -170,9 +165,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   // ---- what is on screen ----
   // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
-  const [ps, setPs] = useState<PlaybackState>({ phase: "loading", copyId: null, shownId: null, keyframes: null });
+  const [ps, setPs] = useState<PlaybackState>(initialPlaybackState);
   const [session] = useState(() => {
-    const s = new PlaybackSession({ server: webPlaybackServer, settings: WEB_SETTINGS, knownResume: video.resumeS });
+    const s = new PlaybackSession({ server: webPlaybackServer, settings: WEB_SETTINGS, copies: webCopyRules, knownResume: video.resumeS });
     s.subscribe(setPs);
     return s;
   });
@@ -182,7 +177,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   phaseRef.current = phase;
   const [retrying, setRetrying] = useState(false);
   const [homeName, setHomeName] = useState<string | null>(null);
-  const [prep, setPrep] = useState<number | null>(null);
   const [quality, setQuality] = useState<LiveQuality>("orig"); // Original on every play, never remembered (home-server-spec 7.1)
   const [time, setTime] = useState(0);
   const [bufEnd, setBufEnd] = useState(0);
@@ -217,12 +211,8 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     quality: "orig" as LiveQuality, // below Original the Copy plays as a Live stream
     live: null as LiveSource | null, // hls.js (or the native player) on a Live stream
     viewed: false, // a view is counted when playback first starts on a Now playing visit, and again on each loop back from the end (spec 2.3)
-    failed: new Set<number>(),
-    retries: new Map<number, number>(),
     lastPos: 0,
-    hold: 0, // position kept while "Copy unavailable"
     seekTarget: null as number | null, // the last requested seek while it is in flight or queued: held keys step from it
-    wasPlaying: true,
     ab: (storedLoop(video.loop) ?? AB_OFF) as AbLoop,
     abArmed: false, // the playhead has been inside the A-B loop since the last user seek: reaching B jumps back to A
     cl: AB_OFF as AbLoop, // the Chapter loop's span, as an A-B pair; it applies only while the A-B loop does not
@@ -277,7 +267,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   session.resume = { videoId: video.id, duration: () => duration, fallbackPosition: () => R.current.lastPos };
 
   // ---- loading a Copy ----
-  /** Attach Copy `id` under `token` (from `session.begin` in loadCopy): play/pause waits for its metadata. */
+  // The session opens the Video, waits out a Fallback, retries and fails over (src/shared/playback/session.ts); it
+  // calls `attach` (the `load` hook) to give the element the Copy, a file or a Live stream.
+  /** Attach Copy `id` under `token` (from the session's load): play/pause waits for its metadata. */
   const attach = (id: number, at: number, play: boolean, token: number) => {
     const v = vid.current;
     if (!v) return;
@@ -319,8 +311,8 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     if (st?.server) setHomeName(st.server);
     if (session.copyId !== id) return true;
     if (st?.connected) return false;
-    if (homeDropAction(playable(V.current), id, R.current.failed, false) === "failover") {
-      lose(id, false, pos, play);
+    if (homeDropAction(playable(V.current), id, session.failed, false) === "failover") {
+      session.lose(id, false, pos, play);
       return true;
     }
     holdHomeDown(pos, play);
@@ -328,12 +320,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   };
 
   const holdHomeDown = (pos: number, play: boolean) => {
-    const r = R.current;
     const v = vid.current;
     writeResume(); // goes to the outbox while the Home Server is away (home-server-spec 6.1)
     session.stop(); // WEB_SETTINGS: the Copy id stays, so Retry reloads it
-    r.hold = pos;
-    r.wasPlaying = play;
+    session.keep(pos, play);
     dropLive();
     if (v) {
       v.pause();
@@ -347,7 +337,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   /** Retry on the "Home Server unreachable" overlay: ask again, and load the same Copy at the kept place when it answers. */
   const retryHome = async () => {
-    const r = R.current;
     const id = session.copyId;
     if (id == null || retrying) return;
     setRetrying(true);
@@ -355,7 +344,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     setRetrying(false);
     if (session.copyId !== id || phaseRef.current !== "homedown") return;
     if (!st?.connected) return say("Home Server unreachable", 2200);
-    void loadCopy(id, r.hold, r.wasPlaying);
+    void session.openCopy(id, session.state.hold, session.wasPlaying);
   };
 
   /** A Live stream failed: a busy server is said; either way the Copy plays on at Original from the same place. */
@@ -372,7 +361,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     say(holders ? `${busyMessage(holders, serverOf(id))}: back to Original` : `The ${qualityLabel(q)} Live stream stopped: back to Original`, 5000);
     r.quality = "orig";
     setQuality("orig");
-    void loadCopy(id, pos, play);
+    void session.openCopy(id, pos, play);
   };
 
   /** The quality pick (home-server-spec 7.1): for this play only. A busy server is asked first, so the play goes on as it was. */
@@ -396,92 +385,64 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     r.quality = q;
     setQuality(q);
     say(`Quality: ${qualityLabel(q)}`);
-    void loadCopy(id, pos, play);
+    void session.openCopy(id, pos, play);
   };
 
-  /** Waits out a "preparing" Fallback (spec 3.4): the overlay shows while `awaitCopy` polls. */
-  const prepare = async (id: number, token: number): Promise<boolean> => {
-    const res = await awaitCopy(id < 0 ? { id, homeId: -id } : id, {
-      fetch: (url, init) => fetch(url, init),
-      sleep,
-      cancelled: () => !session.isCurrent(token),
-      onProgress: (p) => {
-        session.show("preparing");
-        setPrep(p);
-      },
-    });
-    return res === "ready";
-  };
-
-  const loadCopy = async (id: number, at: number, play: boolean, forcePrepare = false) => {
-    const r = R.current;
-    const token = session.begin(id); // the Copy is named and "loading" now; it attaches once any Fallback is ready
-    r.wasPlaying = play;
-    session.allowResume(resumeAllowed(!!PL.current.playlist)); // inside a Playlist no Resume position is ever written (spec 4.8)
-    setPrep(null);
-    const c = playable(V.current).find((x) => x.id === id);
-    // another Copy keeps the picked quality when it offers it, else plays at Original
-    if (c && r.quality !== keepQuality(r.quality, c.width, c.height)) {
-      r.quality = "orig";
-      setQuality("orig");
-    }
-    // a Live stream is made from the file itself: no Fallback to wait for
-    if (r.quality === "orig" && (forcePrepare || (c && needsPrepare(c)))) {
-      const ok = await prepare(id, token);
-      if (!session.isCurrent(token)) return;
-      if (!ok) return void lose(id, true, at, play);
-    }
-    attach(id, at, play, token);
-  };
-
-  /** The playing Copy is gone (Root unmounted) or broken: next Available Copy at the same timestamp, else "Copy unavailable". */
-  const lose = (id: number, markFailed: boolean, atOverride?: number, playOverride?: boolean) => {
-    const r = R.current;
-    const v = vid.current;
-    const pos = atOverride ?? (v && v.readyState > 0 ? v.currentTime : r.lastPos);
-    const wasPlaying = playOverride ?? (v ? !v.paused : r.wasPlaying);
-    if (markFailed) r.failed.add(id);
-    writeResume();
-    const n = nextCopy(playable(V.current), id, r.failed);
-    if (n) {
-      say(`Switching to ${n.homeId != null ? "Home Server" : n.rootKind} Copy · ${copyLabel(n)}`, 2200);
-      void loadCopy(n.id, pos, wasPlaying);
-      return;
-    }
-    // none left: keep the Resume position, show the overlay
-    session.stop(); // WEB_SETTINGS: the Copy id stays
-    r.hold = pos;
-    r.wasPlaying = wasPlaying;
-    dropLive();
-    if (v) {
-      v.pause();
-      v.removeAttribute("src");
-      v.load();
-    }
-    setPaused(true);
-    session.show(markFailed ? "failed" : "unavailable");
-  };
-
-  const pickCopy = (id: number) => {
-    const v = vid.current;
-    const pos = v && v.readyState > 0 ? v.currentTime : R.current.lastPos;
-    writeResume();
-    R.current.failed.delete(id);
-    say(`Copy: ${copyLabel(playable(V.current).find((c) => c.id === id) ?? { container: null, height: null })}`);
-    void loadCopy(id, pos, v ? !v.paused : true);
+  // the Player's part of each load the session starts (WEB_SETTINGS: a Fallback is waited out between starting and load)
+  session.video = video;
+  session.say = (text, ms) => say(text, ms);
+  session.hooks = {
+    prime: () => {
+      const v = vid.current!;
+      v.volume = audio.volume;
+      v.muted = audio.muted;
+      v.defaultPlaybackRate = v.playbackRate = rateRef.current;
+      if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+    },
+    started: ({ at }) => {
+      session.allowResume(resumeAllowed(!!PL.current.playlist));
+      R.current.lastPos = at;
+      setTime(at);
+      setBuffering(false);
+    },
+    playRefused: () => {
+      setPaused(true);
+      say("Press space to play", 3000);
+    },
+    starting: (_id, c) => {
+      const r = R.current;
+      session.allowResume(resumeAllowed(!!PL.current.playlist)); // inside a Playlist no Resume position is ever written (spec 4.8)
+      // another Copy keeps the picked quality when it offers it, else plays at Original
+      if (c && r.quality !== keepQuality(r.quality, c.width, c.height)) {
+        r.quality = "orig";
+        setQuality("orig");
+      }
+      return r.quality !== "orig"; // a Live stream is made from the file itself: no Fallback to wait for
+    },
+    load: ({ copyId: id, at, play, token }) => attach(id, at, play, token),
+    emptied: () => {
+      dropLive();
+      setPaused(true);
+    },
+    // a native Live stream fails through the element (#269); a Home Server Copy asks the Home Server first (#270)
+    mediaError: (id, pos, play) => {
+      if (R.current.quality !== "orig") {
+        void onLiveError(id, R.current.quality);
+        return true;
+      }
+      return id < 0 ? homeDropped(id, pos, play) : false;
+    },
   };
 
   // open: pick the Preferred Copy and start at ?t= or the Resume position
   useEffect(() => {
     const r = R.current;
-    session.setElement(vid.current); // the session listens for the metadata (the other media events are set up below)
-    const c = bestCopy(copies);
-    if (!c) {
-      r.hold = startPosition({ t: startT, resumeS: video.resumeS, durationS: video.durationS });
-      session.show("unavailable");
-    } else {
-      void loadCopy(c.id, openAt({ t: startT, resumeS: video.resumeS, durationS: c.durationS ?? video.durationS }, !!PL.current.playlist), true);
-    }
+    session.setElement(vid.current); // the session listens for the metadata and errors (the other media events are set up below)
+    session.open(video, (c) =>
+      c
+        ? { at: openAt({ t: startT, resumeS: video.resumeS, durationS: c.durationS ?? video.durationS }, !!PL.current.playlist) }
+        : { at: startPosition({ t: startT, resumeS: video.resumeS, durationS: video.durationS }) },
+    );
     refocus();
     return () => {
       session.leave(); // leaving the Player (route change) writes the position; stale loads and the Keyframe poll stop
@@ -525,19 +486,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   }, [startT]);
 
   // the library poll: a Root unmounting under the playing Copy, or a Copy coming back after "unavailable"
-  useEffect(() => {
-    const r = R.current;
-    const cur = copyId != null ? copies.find((c) => c.id === copyId) : null;
-    if (phase === "unavailable" || phase === "failed") {
-      const b = bestCopy(copies, r.failed);
-      if (b) {
-        say(`Copy available again · ${copyLabel(b)}`, 2200);
-        void loadCopy(b.id, r.hold, r.wasPlaying);
-      }
-      return;
-    }
-    if (cur && (!cur.available || cur.missing)) lose(cur.id, false);
-  }, [video, copyId, phase]);
+  useEffect(() => session.copiesChanged(video), [video, copyId, phase]);
 
   // the Home Server health check while a Home Server Copy plays (home-server-spec 9): every 30 s
   useEffect(() => {
@@ -552,7 +501,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
         if (!v) return;
         const pos = v.readyState > 0 ? v.currentTime : r.lastPos;
         const play = !v.paused;
-        if (homeDropAction(playable(V.current), id, r.failed, false) === "failover") lose(id, false, pos, play);
+        if (homeDropAction(playable(V.current), id, session.failed, false) === "failover") session.lose(id, false, pos, play);
         else holdHomeDown(pos, play);
       }, () => {});
     }, HOME_CHECK_MS);
@@ -624,25 +573,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     const v = vid.current!;
     const r = R.current;
     const on = (ev: string, f: (e: Event) => void) => v.addEventListener(ev, f);
-    // the Copy's metadata: the session applies the start position, goes "ready" and plays (or not) as pending said
-    session.hooks = {
-      prime: () => {
-        v.volume = audio.volume;
-        v.muted = audio.muted;
-        v.defaultPlaybackRate = v.playbackRate = rateRef.current;
-        if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
-      },
-      started: ({ at }) => {
-        session.allowResume(resumeAllowed(!!PL.current.playlist));
-        r.lastPos = at;
-        setTime(at);
-        setBuffering(false);
-      },
-      playRefused: () => {
-        setPaused(true);
-        say("Press space to play", 3000);
-      },
-    };
+    // the metadata and errors are the session's (`session.hooks` above, set on each render)
     on("play", () => {
       session.produced();
       setPaused(false);
@@ -698,7 +629,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       countView(); // each loop back from the end is another view
       void v.play().catch(() => {});
     });
-    on("error", () => void onMediaError());
     const fsChange = () => setFs(document.fullscreenElement === box.current);
     document.addEventListener("fullscreenchange", fsChange);
 
@@ -771,33 +701,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       onPlaylistEnded?.();
       say(ENDED_LABEL, 4000);
     } else if (move.label) say(move.label, 2200);
-  };
-
-  /** The element failed: ask the server why. A Fallback still being made is "preparing"; a gone Copy fails over. */
-  const onMediaError = async () => {
-    const r = R.current;
-    const id = session.copyId;
-    const v = vid.current;
-    if (id == null || !v || !v.getAttribute("src")) return;
-    if (r.quality !== "orig") return void onLiveError(id, r.quality); // a native Live stream fails through the element
-    const pos = session.started ? v.currentTime : session.pending.at;
-    const play = session.started ? !v.paused : session.pending.play;
-    if (id < 0 && (await homeDropped(id, pos, play))) return;
-    const res = await fetch(routes(id).file, { headers: { range: "bytes=0-0" } }).catch(() => null);
-    if (session.copyId !== id) return;
-    void res?.body?.cancel();
-    if (res && res.status === 503) {
-      const body = (await fetch(routes(id).info).then((x) => x.json()).catch(() => null)) as CopyDto | null;
-      if (body && body.playback !== "native" && readPrepare(body.fallback).kind !== "ready") return void loadCopy(id, pos, play, true);
-      const tries = r.retries.get(id) ?? 0; // the drive hiccuped (EIO): try the same Copy twice more before giving up
-      if (tries < 2) {
-        r.retries.set(id, tries + 1);
-        await sleep(1500);
-        if (session.copyId === id) void loadCopy(id, pos, play);
-        return;
-      }
-    }
-    lose(id, true, pos, play);
   };
 
   // ---- actions ----
@@ -1091,9 +994,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
               <h3>Preparing this Copy…</h3>
               <p>The browser cannot play the file as it is. A one-time conversion is running; playback starts when it lands.</p>
               <div class="pbar">
-                <i style={prep != null ? { "--p": prep } : undefined} class={prep == null ? "ind" : ""} />
+                <i style={ps.preparing != null ? { "--p": ps.preparing } : undefined} class={ps.preparing == null ? "ind" : ""} />
               </div>
-              <span class="mono dim">{prep != null ? `${Math.round(prep * 100)}%` : "working…"}</span>
+              <span class="mono dim">{ps.preparing != null ? `${Math.round(ps.preparing * 100)}%` : "working…"}</span>
             </div>
           </div>
         )}
@@ -1102,7 +1005,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
             <div class="card">
               <h3>Home Server unreachable</h3>
               <p>
-                {homeName ?? video.home?.server ?? "The Home Server"} does not answer (Tailscale up on both Macs?). Your place, <span class="mono">{fmtClock(R.current.hold)}</span>, is kept.
+                {homeName ?? video.home?.server ?? "The Home Server"} does not answer (Tailscale up on both Macs?). Your place, <span class="mono">{fmtClock(ps.hold)}</span>, is kept.
               </p>
               <button class="btn" data-keep-focus="" disabled={retrying} onClick={() => void retryHome()}>
                 {retrying ? "Trying…" : "Retry"}
@@ -1118,7 +1021,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
                 {phase === "failed"
                   ? "Every Copy of this Video failed to play."
                   : "No Copy of this Video is on a mounted drive right now. Plug the drive in and playback continues by itself."}{" "}
-                Your place, <span class="mono">{fmtClock(R.current.hold)}</span>, is kept.
+                Your place, <span class="mono">{fmtClock(ps.hold)}</span>, is kept.
               </p>
             </div>
           </div>
@@ -1167,7 +1070,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
           Studio
         </button>
         <QualityPicker copy={copy} quality={quality} onPick={(q) => void pickQuality(q)} refocus={refocus} />
-        <CopyPicker copies={copies} playingId={copyId} onPick={pickCopy} refocus={refocus} />
+        <CopyPicker copies={copies} playingId={copyId} onPick={(id) => session.pickCopy(id)} refocus={refocus} />
         <button
           class="ib"
           tabIndex={-1}

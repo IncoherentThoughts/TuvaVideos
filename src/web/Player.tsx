@@ -4,9 +4,8 @@
 // (one decoded frame instead of a GOP); Shift-arrows, frame steps, Chapters, `?t=` and Resume are exact.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
-import { copyRoutes, homeDropAction } from "../shared/copies";
 import { QualityPicker } from "./QualityPicker";
-import { PlaybackSession, initialPlaybackState, type PlaybackPhase, type PlaybackState } from "../shared/playback/session";
+import { PlaybackSession, initialPlaybackState, type PlaybackState } from "../shared/playback/session";
 import { WEB_SETTINGS } from "../shared/playback/ports";
 import { webPlaybackServer } from "./playbackServer";
 import { webLiveElement } from "./playbackLive";
@@ -49,7 +48,6 @@ export interface PlayerCtl {
   setChapterLoop(id: string | null): void;
 }
 
-type Phase = PlaybackPhase;
 
 interface Props {
   video: VideoDto;
@@ -165,8 +163,6 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   });
   const phase = ps.phase;
   const copyId = ps.shownId;
-  const phaseRef = useRef<Phase>("loading");
-  phaseRef.current = phase;
   const [time, setTime] = useState(0);
   const [bufEnd, setBufEnd] = useState(0);
   const [paused, setPaused] = useState(true);
@@ -261,11 +257,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   // A Live stream is the session's (it starts it through `webLive`, hls.js or the browser's HLS); this gives a file.
   const attach = (id: number, at: number, play: boolean, token: number, live: boolean, src: string | undefined) => {
     if (!vid.current) return;
-    if (!live && session.attach({ copyId: id, at, play }, token) == null) return;
+    // the session gives the file its source and asks for the Keyframe index, polling while the Copy is indexed
+    if (!live && session.attach({ copyId: id, at, play, src, keyframes: src ? "poll" : undefined }, token) == null) return;
     R.current.seekTarget = null;
     throttle.current.reset();
-    // the session asks for the Keyframe index, polling while the Copy is indexed
-    if (!live && src) session.load(token, { src, keyframes: "poll" });
   };
 
   // the Player's part of each load the session starts (WEB_SETTINGS: a Fallback is waited out between starting and load)

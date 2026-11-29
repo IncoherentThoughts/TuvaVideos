@@ -44,7 +44,7 @@ async function playing(r: Rig, video: VideoDto, id: number, pos = 77, play = tru
   r.server.videoAnswer = video;
   r.session.open(video, () => ({ at: 42 }), play);
   await flush();
-  if (r.session.copyId !== id) {
+  if (r.session.state.copyId !== id) {
     r.session.pickCopy(id);
     await flush();
   }
@@ -97,7 +97,12 @@ describe("the Home Server drops mid-play", () => {
     r.server.homeReach = { connected: false, server: null };
     r.el.fail(NETWORK);
     await flush();
-    expect(r.session.wasPlaying).toBe(false);
+    r.server.homeReach = { connected: true, server: "Mac mini" };
+    await r.session.retryHome();
+    await flush();
+    r.el.metadata();
+    expect(r.session.state.phase).toBe("ready");
+    expect(r.el.calls).not.toContain("play"); // held paused, loaded paused
   });
 
   test("unreachable, but a usable Copy on this Mac: it takes over at the same place and play state", async () => {
@@ -120,7 +125,7 @@ describe("the Home Server drops mid-play", () => {
     r.server.setFileStatus(-10, 404);
     r.el.fail(NETWORK);
     await flush();
-    expect(r.session.phase).not.toBe("homedown");
+    expect(r.session.state.phase).not.toBe("homedown");
     expect(r.server.homeAsks).toBe(1);
     expect(r.server.fileAsks).toEqual([-10]);
   });
@@ -131,7 +136,7 @@ describe("the Home Server drops mid-play", () => {
     r.server.homeReach = "throw";
     r.el.fail(NETWORK);
     await flush();
-    expect(r.session.phase).toBe("homedown");
+    expect(r.session.state.phase).toBe("homedown");
     expect(r.session.state.homeName).toBeNull();
   });
 
@@ -187,7 +192,7 @@ describe("Retry on Home Server unreachable", () => {
     r.server.homeReach = { connected: false, server: "Mac mini" };
     r.el.fail(NETWORK);
     await flush();
-    expect(r.session.phase).toBe("homedown");
+    expect(r.session.state.phase).toBe("homedown");
   }
 
   test("still away: said, the overlay stays, Retry is free again", async () => {
@@ -226,7 +231,7 @@ describe("Retry on Home Server unreachable", () => {
     await flush();
     expect(r.el.currentTime).toBe(77);
     expect(r.el.paused).toBe(false);
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
     expect(r.said.some((t) => t.includes("unreachable"))).toBe(false);
   });
 
@@ -252,7 +257,7 @@ describe("Retry on Home Server unreachable", () => {
     r.session.show("ready"); // the phase moved on meanwhile
     r.server.release();
     await p;
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
     expect(r.el.src).toBe("");
   });
 
@@ -274,7 +279,7 @@ describe("the 30 s health check", () => {
     expect(r.server.homeAsks).toBe(1);
     await r.clock.advance(HEALTH_MS);
     expect(r.server.homeAsks).toBe(2);
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
     expect(r.session.state.homeName).toBe("Mac mini");
   });
 
@@ -306,7 +311,7 @@ describe("the 30 s health check", () => {
     await playing(r, homeOnly(), -10, 77);
     r.server.homeReach = "throw";
     await r.clock.advance(HEALTH_MS * 2);
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
     expect(r.server.homeAsks).toBe(2);
   });
 
@@ -315,7 +320,7 @@ describe("the 30 s health check", () => {
     await playing(r, homeOnly(), -10, 77);
     r.server.homeReach = { connected: false, server: "Mac mini" };
     await r.clock.advance(HEALTH_MS);
-    expect(r.session.phase).toBe("homedown");
+    expect(r.session.state.phase).toBe("homedown");
     r.server.homeReach = { connected: true, server: "Mac mini" };
     await r.session.retryHome();
     await flush();

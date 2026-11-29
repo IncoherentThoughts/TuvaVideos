@@ -187,17 +187,8 @@ export class PlaybackSession {
   get state(): PlaybackState {
     return this.s
   }
-  get phase(): PlaybackPhase {
-    return this.s.phase
-  }
-  get copyId(): number | null {
-    return this.s.copyId
-  }
   get keyframes(): number[] | null {
     return this.s.keyframes
-  }
-  get quality(): LiveQuality {
-    return this.s.quality
   }
   /** Metadata loaded and the start position applied: only then may Resume be written. */
   get started(): boolean {
@@ -206,19 +197,11 @@ export class PlaybackSession {
   get pending(): Pending {
     return this.pend
   }
-  /** Whether the last load played (where a Copy coming back, or Retry, plays on from `hold`). */
-  get wasPlaying(): boolean {
-    return this.play0
-  }
   /** The Copies marked failed in this play (skipped by failover until picked again). */
   get failed(): ReadonlySet<number> {
     return this.failedIds
   }
-  /** The load token: bumped by every load, `stop()` and `close()`. Async work started under an older one stops. */
-  get token(): number {
-    return this.tok
-  }
-  isCurrent(token: number): boolean {
+  private isCurrent(token: number): boolean {
     return token === this.tok
   }
 
@@ -312,7 +295,7 @@ export class PlaybackSession {
    * The playing Copy is gone (Root unmounted) or broken: the next Copy at the same place and play state, else "Copy
    * unavailable" (`markFailed`: "failed", and failover skips it from now on). `at`/`play`: as known by the caller.
    */
-  lose(copyId: number, markFailed: boolean, at?: number, play?: boolean) {
+  private lose(copyId: number, markFailed: boolean, at?: number, play?: boolean) {
     const el = this.el
     const pos = at ?? (el && el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0))
     const wasPlaying = play ?? (el ? !el.paused : this.play0)
@@ -364,14 +347,14 @@ export class PlaybackSession {
   }
 
   /** Keep a place while nothing plays (web "homedown", TV "busy"): where `copiesChanged` and Retry play on from. */
-  keep(at: number, play: boolean) {
+  private keep(at: number, play: boolean) {
     this.play0 = play
     this.set({ hold: at })
   }
 
   // ---- loading ----
   /** A new load: bump the token, name the Copy, show `loading` (`openCopy` begins before it waits out a Fallback). */
-  begin(copyId: number): number {
+  private begin(copyId: number): number {
     const token = ++this.tok
     this.set({ phase: "loading", copyId, shownId: copyId, busy: null })
     return token
@@ -394,7 +377,7 @@ export class PlaybackSession {
   }
 
   /** Give the attached Copy its source and Keyframe index; nothing when `token` is stale (a newer load took over). */
-  load(token: number, t: { src?: string; keyframes?: "poll" | number[] }) {
+  private load(token: number, t: { src?: string; keyframes?: "poll" | number[] }) {
     const el = this.el
     if (!el || !this.isCurrent(token)) return
     if (Array.isArray(t.keyframes)) this.set({ keyframes: t.keyframes })
@@ -412,7 +395,7 @@ export class PlaybackSession {
   }
 
   /** Nothing plays any more (no Copy left, the Home Server down): pending loads stop and Resume may not be written. */
-  stop() {
+  private stop() {
     this.tok++
     this.isStarted = false
     this.liveEl?.stop()
@@ -420,7 +403,7 @@ export class PlaybackSession {
   }
 
   /** Let go of the Copy id without stopping (TV: a busy Live stream waits with no Copy playing). */
-  release() {
+  private release() {
     this.set({ copyId: null })
   }
 

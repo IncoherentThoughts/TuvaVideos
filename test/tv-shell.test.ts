@@ -453,4 +453,38 @@ describe("several Library Servers (home-server-spec §4.2)", () => {
     expect(t.states.at(-1).kind).toBe("picker")
     expect(t.states.at(-1).focus).toBe(0) // mac-mini, the last used
   })
+
+  test("Back from a failed connection: the chooser lists every server, the Home Server too, and connects to none by itself", async () => {
+    const t = setup(servers({ [MINI]: "mac-mini" }, MINI), { last: MINI })
+    t.disc.chooseNext() // the shell's Back, then a reload
+    t.disc.start()
+    await t.clock.advance(30000)
+    expect(t.states.at(-1)).toEqual({ kind: "picker", servers: [{ address: MINI, name: "mac-mini", home: true }], focus: 0, manual: true })
+    expect(t.calls.some((c) => c.url.endsWith("/api/videos"))).toBe(false)
+    expect(t.store.has("tuva.tv.choose")).toBe(false) // used once
+    await t.disc.choose(MINI)
+    await t.clock.advance(10)
+    expect(t.states.at(-1).kind).toBe("ready")
+  })
+
+  test("the chooser with nothing answering is still a list (Type an address, Look again), and the chooser opens without a reload", async () => {
+    const t = setup(() => "refuse", { last: MINI })
+    t.disc.openChooser()
+    await t.clock.advance(3000)
+    expect(t.states.at(-1)).toEqual({ kind: "picker", servers: [], focus: 0, manual: true })
+    await t.clock.advance(30000)
+    expect(t.states.at(-1).kind).toBe("picker") // no retries take the screen away
+  })
+
+  test("Back on an empty field opened from a picker returns to that picker", async () => {
+    const t = setup(servers({ [MINI]: "mac-mini", [LAPTOP]: "MacBook Pro" }), { last: LAPTOP })
+    t.disc.start()
+    await t.clock.advance(100)
+    const picker = t.states.at(-1)
+    expect(picker.kind).toBe("picker")
+    t.disc.openTyped()
+    expect(t.states.at(-1).kind).toBe("typing")
+    t.disc.closeTyped()
+    expect(t.states.at(-1)).toBe(picker)
+  })
 })

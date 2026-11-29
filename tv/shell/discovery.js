@@ -20,7 +20,9 @@
 //   { kind: "typing", prefix, error? }         the typed field; opened by itself the first time nothing answers. The
 //                                              search keeps retrying behind it and a server it finds takes the screen.
 //   { kind: "denied", base }                  403 from /api/videos: approve this TV on the Mac
-//   { kind: "picker", servers: [{ address, name, home }], focus }   several answered: the user picks (choose(address))
+//   { kind: "picker", servers: [{ address, name, home }], focus, manual? }   several answered: the user picks
+//                                              (choose(address)); manual = the connection chooser (Back from a failed
+//                                              connection, or the UI's connections()): every answer listed, even one or none
 //   { kind: "ready", base, address, name }
 //   { kind: "off", base, address, name }      health stopped answering after a success
 (function (root) {
@@ -30,6 +32,7 @@
   const HEALTH_MARK = "TuvaVideos TV Server"
   const STORE_KEY = "tuva.tv.last"
   const PIN_KEY = "tuva.tv.pin" // the server picked by hand (side pane, or the UI's restart): one reload goes straight to it
+  const CHOOSE_KEY = "tuva.tv.choose" // the next start() opens the connection chooser instead of connecting by itself
   const PROBE_TIMEOUT_MS = 2000
   const ACCESS_TIMEOUT_MS = 10000
   const SWEEP_IN_FLIGHT = 32
@@ -114,10 +117,13 @@
     let typing = false
     let autoOpened = false // the typed field opens by itself once per start(), the first time nothing answers
     let current = null
+    let lastPicker = null // Back on an empty typed field returns here when the field was opened from a picker
 
     const emit = (s) => {
       if (typing && s.kind === "looking") return // the typed field owns the screen while the search retries behind it
       if (s.kind !== "typing") typing = false // anything else (approve, ready, off) replaces the field: never stuck on
+      if (s.kind === "picker") lastPicker = s
+      else if (s.kind !== "typing") lastPicker = null
       current = s
       env.onState(s)
     }
@@ -255,6 +261,15 @@
         return null
       }
     }
+    function takeChoose() {
+      try {
+        const c = env.storage.getItem(CHOOSE_KEY)
+        if (c) env.storage.removeItem(CHOOSE_KEY)
+        return !!c
+      } catch {
+        return false
+      }
+    }
     function lastAddress() {
       try {
         return env.storage.getItem(STORE_KEY) || env.seedAddress || null
@@ -346,22 +361,48 @@
       }
     }
 
+    /** The connection chooser: every server that answers, the Home Server included, and nothing connects by itself. */
+    async function chooser(myGen) {
+      const alive = () => myGen === gen
+      const found = await collect(alive, (names) => emit({ kind: "looking", step: "sweep", detail: sweepDetail(), found: names }), false)
+      if (!alive()) return
+      const o = orderServers(found, lastAddress())
+      emit({ kind: "picker", servers: o.servers, focus: o.focus, manual: true })
+    }
+
     function start() {
       const myGen = ++gen
       typing = false
       autoOpened = false
       connected = null
-      search(myGen, takePin())
+      if (takeChoose()) {
+        takePin()
+        chooser(myGen)
+      } else search(myGen, takePin())
     }
 
     return {
       start,
       /** Enter on the looking screen (the first time nothing answers it opens by itself). */
       openTyped,
-      /** Back on an empty field. */
+      /** Back on an empty field: back to the picker it was opened from, else the looking screen. */
       closeTyped() {
         typing = false
-        emit({ kind: "looking", step: "typed", detail: "" })
+        if (lastPicker) emit(lastPicker)
+        else emit({ kind: "looking", step: "typed", detail: "" })
+      },
+      /** The connection chooser now (the shell is still up: nothing of the UI has loaded). */
+      openChooser() {
+        const myGen = ++gen
+        typing = false
+        connected = null
+        chooser(myGen)
+      },
+      /** The next start() opens the connection chooser (the shell reloads right after). */
+      chooseNext() {
+        try {
+          env.storage.setItem(CHOOSE_KEY, "1")
+        } catch {}
       },
       /** Enter in the field. Returns true when it was an address that answered. */
       async submitTyped(text) {
@@ -432,6 +473,6 @@
     normalizeTyped,
     parseHealth,
     orderServers,
-    constants: { PORT, HEALTH_MARK, PROBE_TIMEOUT_MS, SWEEP_IN_FLIGHT, RETRY_MS, DENIED_RETRY_MS, WATCH_MS, STORE_KEY, PIN_KEY },
+    constants: { PORT, HEALTH_MARK, PROBE_TIMEOUT_MS, SWEEP_IN_FLIGHT, RETRY_MS, DENIED_RETRY_MS, WATCH_MS, STORE_KEY, PIN_KEY, CHOOSE_KEY },
   }
 })(typeof globalThis !== "undefined" ? globalThis : window)

@@ -65,6 +65,16 @@ svg { display: block; flex: none; }
 .loading { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--fg2); font-size: var(--fs-lg); }
 .loading small { display: block; font-size: var(--fs-sm); color: var(--fg3); margin-top: 8px; }
 .empty { color: var(--fg3); font-size: var(--fs); padding: 40px 58px; }
+/* the server answered but cannot serve the library (Offline.tsx): never a dead end */
+.offline { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; text-align: center; }
+.offline h1 { font-size: var(--fs-xl); font-weight: 600; }
+.offline .detail { font-size: var(--fs); color: var(--fg2); max-width: 1200px; }
+.offline .obtns { display: flex; gap: 18px; margin-top: 20px; }
+.offline .osrv { display: flex; flex-direction: column; gap: 8px; min-width: 520px; }
+.offline .osrv .navb { font-size: var(--fs-sm); }
+.offline .osrv .navb:not(:focus) small, .offline .osrv .navb.on:not(:focus) { color: var(--fg2); }
+.offline .onote { font-size: var(--fs-sm); color: var(--fg2); padding: 6px 16px; }
+.offline .ohint { position: absolute; bottom: 0; left: 0; right: 0; height: 44px; line-height: 44px; font-size: var(--fs-xs); color: var(--fg3); }
 
 /* ---- header, buttons, chips ---- */
 .top { height: 96px; display: flex; align-items: center; gap: 12px; padding: 0 48px; border-bottom: 1px solid var(--line); flex: none; }

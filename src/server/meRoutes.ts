@@ -43,7 +43,8 @@ function parseFavorite(b: Record<string, unknown> | null): MeFavorite | null {
 async function chooseSavePath(): Promise<{ path: string } | { cancelled: true } | { error: string }> {
   if (process.platform !== "darwin") return { error: "the save dialog is only available on macOS" };
   const day = new Date().toISOString().slice(0, 10);
-  const r = await run("osascript", ["-e", 'tell application "System Events" to activate', "-e", `tell application "System Events" to return POSIX path of (choose file name with prompt "Export Favorites as" default name "TuvaVideos Favorites ${day}.json")`], { timeout: 600_000 });
+  // POSIX path is taken outside the tell: System Events' own POSIX path fails (-1700) on a file that doesn't exist yet.
+  const r = await run("osascript", ["-e", 'tell application "System Events" to activate', "-e", `tell application "System Events" to set f to (choose file name with prompt "Export Favorites as" default name "TuvaVideos Favorites ${day}.json")`, "-e", "return POSIX path of f"], { timeout: 600_000 });
   if (r.code === 0) return { path: r.out.trim() };
   if (/-128|cancel/i.test(r.err)) return { cancelled: true };
   return { error: r.err.trim() || "the save dialog failed" };

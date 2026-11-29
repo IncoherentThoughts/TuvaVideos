@@ -8,6 +8,7 @@ import { defaultLibraryState, type LibraryState } from "../shared/libraryView"
 import { pickRandomVideo } from "../shared/random"
 import { Grid } from "./Grid"
 import { Home } from "./Home"
+import { Offline } from "./Offline"
 import { Pane } from "./Pane"
 import { Player } from "./Player"
 import { setActivePlaylist } from "./playlistOps"
@@ -163,24 +164,14 @@ function App() {
   }
 
   if (load.state === "loading") return <div class="loading">Loading the library…</div>
+  // Neither is a dead end: Try again, another connection (Back), Exit.
+  const retry = () => {
+    setLoad({ state: "loading" })
+    void reload()
+  }
   if (load.state === "no-drive")
-    return (
-      <div class="loading">
-        <div>
-          Server drive not connected
-          <small>Plug the drive into the server; the library comes back by itself.</small>
-        </div>
-      </div>
-    )
-  if (load.state === "error")
-    return (
-      <div class="loading">
-        <div>
-          Could not load the library
-          <small>{load.message}</small>
-        </div>
-      </div>
-    )
+    return <Offline title="Server drive not connected" detail="Plug the drive into the server; the library comes back by itself." retry={retry} />
+  if (load.state === "error") return <Offline title="Could not load the library" detail={load.message} retry={retry} />
   const n = nav!
   const paneOnGrid = stack.length > 1
 

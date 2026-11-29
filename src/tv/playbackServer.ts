@@ -2,8 +2,10 @@
 // carries the shell's base URL and headers.
 
 import type { PlaybackServer } from "../shared/playback/ports"
-import { api } from "./data"
+import { api, writes } from "./data"
 
 export const tvPlaybackServer: PlaybackServer = {
   keyframes: (copyId) => api.keyframes(copyId),
+  // every TV write is already a keepalive fetch, so leaving needs nothing more
+  saveResume: (w) => writes.resume(w.videoId, w.resumeS, w.copyId),
 }

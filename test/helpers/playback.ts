@@ -1,7 +1,7 @@
 // Fakes for the Playback session's ports (src/shared/playback/ports.ts): a video element that emits events on command,
 // an in-memory server, and a manual clock. No DOM library.
 
-import type { Clock, PlaybackServer, VideoPort } from "../../src/shared/playback/ports";
+import type { Clock, PlaybackServer, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
 import type { KeyframeStatusDto } from "../../src/shared/types";
 
 type Listener = (e: Event) => void;
@@ -74,6 +74,8 @@ export class FakeVideo implements VideoPort {
 /** Answers per Copy, given in order; the last one repeats. `"throw"` makes that call reject (the server is gone). */
 export class MemoryServer implements PlaybackServer {
   readonly asked: number[] = [];
+  /** Every Resume write, in order; `leaving` is what the page-leave beacon / keepalive would carry. */
+  readonly resumes: (ResumeWrite & { leaving: boolean })[] = [];
   private readonly answers = new Map<number, (KeyframeStatusDto | "throw")[]>();
   /** Calls held until `release()`, when set: a slow server. */
   hold = false;
@@ -86,6 +88,9 @@ export class MemoryServer implements PlaybackServer {
     const h = this.held;
     this.held = [];
     for (const f of h) f();
+  }
+  saveResume(w: ResumeWrite, leaving: boolean) {
+    this.resumes.push({ ...w, leaving });
   }
   keyframes(copyId: number): Promise<KeyframeStatusDto> {
     this.asked.push(copyId);

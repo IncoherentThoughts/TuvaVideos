@@ -10,7 +10,6 @@ import { clampTime, fmtClock, keyframeSeekTarget } from "../shared/playerMath"
 import { stepFrom, type PlayingFrom } from "../shared/playingFrom"
 import { current, widenToVideo, type Playlist } from "../shared/playlist"
 import { ENDED_LABEL, entryRange, nextEntry, nextLabel, openAt, prevEntry, prevLabel, reachedEnd, resumeAllowed, seekWidens } from "../shared/playlistPlayer"
-import { ResumeClock, ResumeOwner, RESUME_INTERVAL_MS, adoptResume, storedResume } from "../shared/resume"
 import { SeekThrottle } from "../shared/seekThrottle"
 import type { ChapterDto, CopyDto, SongDto, VideoDto } from "../shared/types"
 import { AudioEngine } from "../web/audioEngine"
@@ -129,8 +128,6 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     netTries: 0, // network retries in a row with the server answering (playRetry.ts); a load that reaches its metadata resets it
     outageTries: 0, // retries while the server did not answer; reset with netTries
     lastPos: 0,
-    known: null as number | null, // the Resume position as this Player last read or wrote it
-    wroteAt: 0,
     hold: 0, // position kept while "Copy unavailable"
     audio: null as Promise<AudioState | null> | null,
     audioStarted: false,
@@ -142,8 +139,6 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     flashN: 0,
     alive: true,
   })
-  const clock = useRef(new ResumeClock(RESUME_INTERVAL_MS))
-  const owner = useRef(new ResumeOwner()) // an adopted position is not written back (TV-8)
   const throttle = useRef(
     new SeekThrottle((to) => {
       const v = vid.current
@@ -162,6 +157,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const lyricsCtl = useRef<LyricsCtl | null>(null)
   const PL = useRef(pl)
   PL.current = pl
+  session.allowResume(resumeAllowed(!!pl)) // inside a Playlist no Resume position is written (spec 4.8)
   const ZS = useRef(zs)
   ZS.current = zs
   // handlers, re-assigned every render so listeners never see a stale closure
@@ -234,21 +230,15 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   }
   const commitPl = (next: Playlist | null) => {
     PL.current = next
+    session.allowResume(resumeAllowed(!!next))
     setActivePlaylist(next)
     setPlState(next)
   }
 
   // ---- Resume (spec 2.5) ----
-  const writeResume = () => {
-    const r = R.current
-    if (!session.started || !resumeAllowed(!!PL.current) || !S.current.video || !owner.current.mayWrite) return
-    const v = vid.current
-    const pos = v && v.readyState > 0 ? v.currentTime : r.lastPos
-    clock.current.wrote(Date.now())
-    r.known = storedResume(pos, S.current.duration)
-    r.wroteAt = Date.now()
-    writes.resume(videoId, r.known, session.copyId)
-  }
+  // the session writes it (src/shared/playback/session.ts): throttled, on events, and on leave
+  const writeResume = () => session.writeResume()
+  session.resume = { videoId, duration: () => S.current.duration, fallbackPosition: () => R.current.lastPos }
 
   // ---- loading a Copy ----
   const attach = (c: CopyDto, at: number, play: boolean, announce = false) => {
@@ -354,7 +344,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     let c = clampTime(to, dur)
     const rg = S.current.range
     if (!internal && PL.current && rg && seekWidens(rg, c)) commitPl(widenToVideo(PL.current)) // past the Chapter Entry's end: a Video Entry now
-    if (!internal) owner.current.produced() // the user's seek: written
+    if (!internal) session.produced() // the user's seek: written
     if (mode === "keyframe" && session.keyframes) c = clampTime(keyframeSeekTarget(c, session.keyframes, from), dur)
     R.current.seekTarget = c
     throttle.current.request(c, throttled)
@@ -553,7 +543,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   E.current.onPlay = () => {
     const v = vid.current!
     const r = R.current
-    owner.current.produced()
+    session.produced()
     setPaused(false)
     setNeedsEnter(false)
     if (!r.audioStarted && !r.audioOff) {
@@ -583,7 +573,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   E.current.onPause = () => {
     const v = vid.current!
     setPaused(true)
-    clock.current.stopped()
+    session.restartResumeClock()
     if (session.started) {
       R.current.lastPos = v.currentTime
       writeResume()
@@ -607,7 +597,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const now = v.currentTime
     r.lastPos = now
     if (!throttle.current.busy) setT(now)
-    if (!v.paused && clock.current.tick(Date.now(), true)) writeResume() // every 5 s while playing
+    session.tickResume() // every 5 s while playing
     const rg = S.current.range
     if (PL.current && rg?.end != null) {
       if (reachedEnd(rg, now)) {
@@ -656,10 +646,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   }
   E.current.writeResume = writeResume
   /** Follow another player's Resume position: seek there without writing it back (TV-8). */
-  E.current.adoptTo = (to: number) => {
-    seekTo(to, "exact", undefined, false, true)
-    owner.current.adopted()
-  }
+  E.current.adoptTo = (to: number) => seekTo(to, "exact", undefined, false, true)
   E.current.say = say
 
   // ---- mount: media listeners ----
@@ -698,7 +685,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       if (!fresh) return session.show("unavailable")
       S.current.video = fresh
       S.current.copies = fresh.copies
-      r.known = fresh.resumeS
+      session.setKnown(fresh.resumeS)
       setVideo(fresh)
       const picked = pickPlayable(fresh.copies)
       if (!picked) {
@@ -728,10 +715,8 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           S.current.copies = v.copies
           setVideo(v)
           // the browser moved the Resume position while this Player sat paused: follow it
-          const el = vid.current
-          const to = session.started && el && resumeAllowed(!!PL.current) ? adoptResume({ stored: v.resumeS, known: r.known, paused: el.paused, now: Date.now(), wroteAt: r.wroteAt }) : null
+          const to = session.followResume(v.resumeS)
           if (to != null) {
-            r.known = to
             E.current.adoptTo!(to)
             E.current.say!(`Resume moved to ${fmtClock(to)} by another player`, 2600)
           }
@@ -746,12 +731,11 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     return () => {
       cancelled = true
       r.alive = false
-      session.close() // stale loads and the Keyframe poll stop; Resume below still sees the last Copy
+      session.leave() // leaving the Player writes the position; stale loads and the Keyframe poll stop
       clearInterval(poll)
       for (const k of ["seekWrite", "flashTimer", "badgeTimer", "awakeTimer"] as const) clearTimeout(r[k])
       window.removeEventListener("pagehide", leave)
       document.removeEventListener("visibilitychange", vis)
-      leave() // leaving the Player writes the position
       chain.current.dispose()
       const v = vid.current ?? elRef.current
       if (v) {

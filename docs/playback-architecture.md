@@ -51,10 +51,10 @@ Decided 2026-11-29 in the grilling for [Map #265](https://github.com/IncoherentT
 
 ### Interface
 
-As shipped in #266 (`src/shared/playback/session.ts`, `ports.ts`). The calls are the low-level steps the Players still sequence themselves; `open`, `pickCopy`, `pickQuality` arrive with #268 and #269 on top of them, and `close` gains the Resume write in #267.
+As shipped in #266 and #267 (`src/shared/playback/session.ts`, `ports.ts`). The calls are the low-level steps the Players still sequence themselves; `open`, `pickCopy`, `pickQuality` arrive with #268 and #269 on top of them, and the Resume calls arrived with #267.
 
 ```ts
-new PlaybackSession({ element?: VideoPort, server: PlaybackServer, clock?: Clock, settings: PlaybackSettings, say?, hooks? })
+new PlaybackSession({ element?, server, clock?, settings, say?, hooks?, resume?: ResumeSource, knownResume? })
 
 session.setElement(el)              // the element to play in; a replaced one's events stop counting (TV swaps it, Web Audio)
 session.begin(copyId): token        // a new load: bump the token, name the Copy, phase "loading"
@@ -65,6 +65,17 @@ session.stop()                      // nothing plays: token bumped, not started;
 session.release()                   // let go of the Copy id only (TV: a busy Live stream)
 session.show(phase)                 // a phase the session does not drive yet
 session.close()                     // leaving: token bumped, element events and subscribers dropped
+session.leave()                     // leaving with a Resume write (keepalive), then close()
+
+// Resume (#267): spec 4.3 / TV spec 2.5
+session.resume = { videoId, duration(), fallbackPosition() }  // set by the Player each render (like hooks)
+session.writeResume(leaving?)       // now: pause, seek, Copy switch, hidden/pagehide (leaving = survive the unload)
+session.tickResume()                // the Player's tick: one write per 5 s while playing
+session.restartResumeClock()        // paused or ended: the next play starts a fresh interval
+session.allowResume(bool)           // false inside a Playlist (spec 4.8); the Player tells, Playlist control stays there
+session.produced()                  // this player played or its user seeked: its position is its own again
+session.followResume(stored): number | null  // another player moved it while paused: where to seek, else null (TV-8)
+session.setKnown(resumeS)           // the position as last read from the server
 session.subscribe((s: PlaybackState) => void): () => void
 session.isCurrent(token) · .started · .pending · .copyId · .keyframes · .phase · .state   // synchronous reads
 
@@ -88,6 +99,8 @@ interface PlaybackHooks {     // the Player's duties at a Copy's metadata, until
 
 **Hooks, not reports.** The Map says no per-event callbacks for reporting; the three hooks are not reports but element and screen duties at the metadata that belong to pieces not moved yet (Audio settings, retry counters, the OSD). #268 and #271 shrink them. `quality`, `preparing` (progress), `reconnecting` and `busy` (text) join `PlaybackState` with #268–#269, which move what sets them; until then the Players keep them.
 
+**Resume.** A write is skipped before `started`, after `stop()`, while `allowResume(false)`, and while the position on screen is another player's (adopted, until `produced()`). There is no cached "Resume on" flag: `started` already says whether a Copy plays. The position is stored with `storedResume` on both sides (finished within 30 s of the end is 0, two decimals); web used to post it raw, and the server's `recordResume` rounds either way. `PlaybackServer.saveResume(write, leaving)`: the web adapter sends a beacon when `leaving` and a keepalive `fetch` otherwise; the TV adapter's `writes.resume` is a keepalive fetch either way. `leave()` writes before it closes, because `close()` drops the element.
+
 **Load token.** Web begins a load in `loadCopy` (before waiting out a Fallback) and attaches under that token; TV begins in `attach`. The old Copy keeps playing on web while a Fallback is prepared: `begin` does not touch `started` or the element.
 
 ### What moves, ticket by ticket
@@ -95,7 +108,7 @@ interface PlaybackHooks {     // the Player's duties at a Copy's metadata, until
 | Ticket | Web Player | TV Player |
 |---|---|---|
 | #266 core | load token, `attach`, `loadCopy`, `fetchKeyframes` | load token, `attach`, `fetchKeyframes` |
-| #267 Resume | `writeResume`, leave/hidden beacon, `resumeOn` | `writeResume`, `adoptTo`, `resumeAllowed` check |
+| #267 Resume (done) | `writeResume`, leave/hidden beacon, `resumeOn`, `adoptResume` | `writeResume`, `adoptTo`, `resumeAllowed` check |
 | #268 failover | `onMediaError`, `lose`, `pickCopy`, `prepare` | `onError` (`playRetry.ts`), `lose`, `pickCopy` |
 | #269 Live stream | `pickQuality`, `onLiveError`, `dropLive` | `pickQuality`, live paths |
 | #270 Home Server | `homeDropped`, `holdHomeDown`, `retryHome`, negative-id routing | — |
@@ -108,7 +121,8 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 |---|---|---|
 | Retry | drive hiccup: two more tries 1.5 s apart on `503` | outage backoff, one decode retry |
 | Home Server Copies | on (negative Copy ids, routed to `/home/…`) | off |
-| Home Server Copy in a Resume write | `copyId: null` | — |
+| Home Server Copy in a Resume write (`resumeNamesHomeCopy`) | `copyId: null` | names the Copy (TV has no Home Server Copies yet) |
+| Leaving the page | `sendBeacon` | the keepalive `fetch` every TV write uses |
 | Message wording | "This Mac" / "The Home Server" | TV's own strings |
 | Copy id on `stop()` (`releaseCopyOnStop`) | kept: Retry on "Home Server unreachable" reloads it | let go: a late error or Resume write names no Copy |
 | At the metadata (`hooks`) | volume, muted and rate from the Audio prefs, aspect; a refused play says "Press space to play" | muted per pref; resets the retry counters, says "Resuming at"; a refused play asks for Enter |

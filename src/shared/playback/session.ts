@@ -6,6 +6,7 @@
 // Resume writes (#267) still live in the Players, which call `begin` / `attach` / `load` / `stop` / `show` for them.
 
 import { clampTime } from "../playerMath"
+import { RESUME_INTERVAL_MS, ResumeClock, ResumeOwner, adoptResume, storedResume } from "../resume"
 import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, realClock, type Clock, type PlaybackServer, type PlaybackSettings, type VideoPort } from "./ports"
 
 /**
@@ -54,6 +55,15 @@ export interface PlaybackHooks {
   playRefused?(): void
 }
 
+/** What the session needs of the Player to write Resume: which Video, how long it is, where to read when the element has no position yet. */
+export interface ResumeSource {
+  videoId: string
+  /** The playing Copy's duration (the finished-within-30 s rule); null: unknown, never finished. */
+  duration(): number | null
+  /** The last position the Player saw, used while the element has no metadata (`readyState` 0). */
+  fallbackPosition(): number
+}
+
 export interface PlaybackSessionOptions {
   element?: VideoPort | null
   server: PlaybackServer
@@ -62,11 +72,16 @@ export interface PlaybackSessionOptions {
   /** Transient messages (the OSD); the session says nothing yet in #266. */
   say?: (text: string, ms?: number) => void
   hooks?: PlaybackHooks
+  /** Reassigned by the Player on each render like `hooks`; Resume writes are skipped until it is set. */
+  resume?: ResumeSource
+  /** The Resume position the Player was opened with (what `followResume` compares against). */
+  knownResume?: number | null
 }
 
 export class PlaybackSession {
   /** Reassigned by the Player on each render, so the hooks see its latest closures. */
   hooks: PlaybackHooks
+  resume: ResumeSource | null
   private el: VideoPort | null = null
   private readonly server: PlaybackServer
   private readonly clock: Clock
@@ -76,6 +91,11 @@ export class PlaybackSession {
   private tok = 0
   private pend: Pending = { at: 0, play: true, announce: false }
   private isStarted = false
+  private readonly resumeClock = new ResumeClock(RESUME_INTERVAL_MS)
+  private readonly owner = new ResumeOwner()
+  private resumeOn = true
+  private known: number | null
+  private wroteAt = Number.NEGATIVE_INFINITY
   private readonly onMeta = () => this.metadata()
 
   constructor(o: PlaybackSessionOptions) {
@@ -83,6 +103,8 @@ export class PlaybackSession {
     this.clock = o.clock ?? realClock
     this.settings = o.settings
     this.hooks = o.hooks ?? {}
+    this.resume = o.resume ?? null
+    this.known = o.knownResume ?? null
     if (o.element) this.setElement(o.element)
   }
 
@@ -185,6 +207,78 @@ export class PlaybackSession {
   /** Show a phase the session does not drive yet (`preparing`, `busy`, `unavailable`, `failed`, `homedown`). */
   show(phase: PlaybackPhase) {
     this.set({ phase })
+  }
+
+  // ---- Resume (spec 4.3) ----
+  /**
+   * Whether Resume may be written at all: false inside a Playlist (spec 4.8). The Player tells the session; Playlist
+   * control stays in the Player. Set by it on each load and when a Playlist starts or ends under a playing Video.
+   */
+  allowResume(on: boolean) {
+    this.resumeOn = on
+  }
+
+  /** This player played, or its user seeked: what it shows is its own position again (TV-8). */
+  produced() {
+    this.owner.produced()
+  }
+
+  /** The Resume position as last read from the server (the Player's first read, or a fresher one). */
+  setKnown(resumeS: number | null) {
+    this.known = resumeS
+  }
+
+  /**
+   * Write the Resume position now (an event: pause, seek, Copy switch, leave). Nothing before `started`, while
+   * Resume is not allowed, or while the position on screen is another player's (adopted). `leaving`: the write must
+   * survive the page going away. Restarts the 5 s clock.
+   */
+  writeResume(leaving = false) {
+    const src = this.resume
+    if (!src || !this.isStarted || !this.resumeOn || !this.owner.mayWrite) return
+    const el = this.el
+    const pos = el && el.readyState > 0 ? el.currentTime : src.fallbackPosition()
+    const now = this.clock.now()
+    const resumeS = storedResume(pos, src.duration())
+    this.resumeClock.wrote(now)
+    this.known = resumeS
+    this.wroteAt = now
+    const id = this.s.copyId
+    const copyId = id != null && id < 0 && !this.settings.resumeNamesHomeCopy ? null : id
+    this.server.saveResume({ videoId: src.videoId, resumeS, copyId }, leaving)
+  }
+
+  /** Call on the Player's tick: every 5 s while playing, one periodic write. */
+  tickResume() {
+    const el = this.el
+    if (!el || !this.isStarted || el.paused) return
+    if (this.resumeClock.tick(this.clock.now(), true)) this.writeResume()
+  }
+
+  /** Playback paused or ended: the next play starts a fresh 5 s interval. */
+  restartResumeClock() {
+    this.resumeClock.stopped()
+  }
+
+  /**
+   * The server's Resume position, as read: where to move to when another player moved it while this one sat paused,
+   * else null (audit TV-8). The Player seeks there without it counting as its user's seek; the session then stops
+   * writing until this player plays or is seeked again.
+   */
+  followResume(stored: number | null): number | null {
+    const el = this.el
+    if (!el || !this.isStarted || !this.resumeOn) return null
+    const to = adoptResume({ stored, known: this.known, paused: el.paused, now: this.clock.now(), wroteAt: this.wroteAt })
+    if (to == null) return null
+    this.known = to
+    this.owner.adopted()
+    return to
+  }
+
+  /** The Player is leaving: write the Resume position so it survives, then close. */
+  leave() {
+    this.writeResume(true)
+    this.close()
   }
 
   /** The Player is leaving: pending loads and polls stop, the element's events no longer count, nobody is told. */

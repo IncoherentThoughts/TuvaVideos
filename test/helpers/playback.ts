@@ -1,7 +1,8 @@
 // Fakes for the Playback session's ports (src/shared/playback/ports.ts): a video element that emits events on command,
 // an in-memory server, and a manual clock. No DOM library.
 
-import type { Clock, PlaybackServer, PrepareWait, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
+import type { LiveQuality } from "../../src/shared/liveQuality";
+import type { Clock, LiveAnswer, LiveElement, PlaybackServer, PrepareWait, ResumeWrite, VideoPort } from "../../src/shared/playback/ports";
 import type { PrepareResult } from "../../src/shared/prepare";
 import type { CopyDto, KeyframeStatusDto, VideoDto } from "../../src/shared/types";
 
@@ -97,6 +98,9 @@ export class MemoryServer implements PlaybackServer {
   /** Web: how each Fallback wait ends, in order, the last repeating (default "ready"); it reports 0.5 and sleeps 700 ms first. */
   prepareResults: PrepareResult[] = ["ready"];
   readonly prepareAsks: number[] = [];
+  /** Live streams: the answers per Copy, in order, the last repeating (default ok); every ask is recorded as "id@q". */
+  private readonly liveAnswers = new Map<number, LiveAnswer[]>();
+  readonly liveAsks: string[] = [];
   /** Calls held until `release()`, when set: a slow server. */
   hold = false;
   private held: (() => void)[] = [];
@@ -111,6 +115,15 @@ export class MemoryServer implements PlaybackServer {
   }
   saveResume(w: ResumeWrite, leaving: boolean) {
     this.resumes.push({ ...w, leaving });
+  }
+  setLive(copyId: number, ...a: LiveAnswer[]) {
+    this.liveAnswers.set(copyId, a);
+  }
+  live(copyId: number, q: LiveQuality): Promise<LiveAnswer> {
+    this.liveAsks.push(`${copyId}@${q}`);
+    const list = this.liveAnswers.get(copyId) ?? [{ status: "ok" }];
+    const a = list.length > 1 ? list.shift()! : list[0]!;
+    return this.slow(() => Promise.resolve(a));
   }
   setFileStatus(copyId: number, ...s: (number | null)[]) {
     this.statuses.set(copyId, s);
@@ -147,6 +160,27 @@ export class MemoryServer implements PlaybackServer {
     const answer = () => (a === "throw" ? Promise.reject(new Error("unreachable")) : Promise.resolve(a));
     if (!this.hold) return answer();
     return new Promise((res, rej) => this.held.push(() => void answer().then(res, rej)));
+  }
+}
+
+/** The element side of a Live stream: records each start and stop; `src` becomes the stream as the TV's does. */
+export class FakeLive implements LiveElement {
+  /** Every call, in order: "start id@q from at" or "stop". */
+  readonly calls: string[] = [];
+  /** Set to false: this browser plays no Live stream. */
+  plays = true;
+  /** The `onFatal` of the stream last started (hls.js giving up). */
+  fatal: (() => void) | null = null;
+  start(el: VideoPort, copyId: number, q: LiveQuality, at: number, onFatal: () => void): boolean {
+    this.calls.push(`start ${copyId}@${q} from ${at}`);
+    if (!this.plays) return false;
+    this.fatal = onFatal;
+    el.src = `/live/${copyId}?q=${q}`;
+    el.load();
+    return true;
+  }
+  stop() {
+    this.calls.push("stop");
   }
 }
 

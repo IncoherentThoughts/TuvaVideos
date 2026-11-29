@@ -2,15 +2,18 @@
 // Video playing, shared by the web Player and the TV Player. Each Player creates one and renders from `subscribe`.
 //
 // In it: the load token, attaching a Copy at a position (play/pause pending until its metadata), the Keyframe index
-// poll (#266), Resume writes (#267), and opening a Video, the retry policy and Copy failover (#268). The Live stream
-// lifecycle (#269) and Home Server Copies (#270) still live in the Players: the `load` hook gives the element a file
-// or a Live stream, and the `mediaError` hook takes the errors those own.
+// poll (#266), Resume writes (#267), opening a Video, the retry policy and Copy failover (#268), and the Live stream
+// lifecycle (#269): starting one, the quality pick, a busy server, a failed stream falling back to Original, and
+// dropping it. Home Server Copies (#270) still live in the Player: the `load` hook gives the element a file, and the
+// `mediaError` hook takes the errors a Home Server Copy owns. The element side of a Live stream (hls.js, native HLS)
+// is a `LiveElement` the Player supplies.
 
 import { needsPrepare, readPrepare } from "../copies"
+import { busyMessage, keepQuality, liveSegmentStarts, qualityLabel, type LiveQuality } from "../liveQuality"
 import { clampTime } from "../playerMath"
 import { RESUME_INTERVAL_MS, ResumeClock, ResumeOwner, adoptResume, storedResume } from "../resume"
 import type { CopyDto, VideoDto } from "../types"
-import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, plainCopyRules, realClock, type Clock, type CopyRules, type PlaybackServer, type PlaybackSettings, type Said, type VideoPort } from "./ports"
+import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, plainCopyRules, realClock, type Clock, type CopyRules, type LiveAnswer, type LiveElement, type PlaybackServer, type PlaybackSettings, type Said, type VideoPort } from "./ports"
 import { onPlayError, type PlayErrorAction } from "./retry"
 
 /**
@@ -36,9 +39,13 @@ export interface PlaybackState {
   hold: number
   /** "failed": the Copy that did not play (TV's codecs message); null otherwise. */
   failedCopy: CopyDto | null
+  /** The Live quality of this play: Original on every play, never remembered (home-server-spec 7.1). Below it: a Live stream. */
+  quality: LiveQuality
+  /** `busy`: who holds the server's Live streams, worded ("The server is busy streaming to …"); null otherwise. */
+  busy: string | null
 }
 
-export const initialPlaybackState = (): PlaybackState => ({ phase: "loading", copyId: null, shownId: null, keyframes: null, preparing: null, reconnecting: false, hold: 0, failedCopy: null })
+export const initialPlaybackState = (): PlaybackState => ({ phase: "loading", copyId: null, shownId: null, keyframes: null, preparing: null, reconnecting: false, hold: 0, failedCopy: null, quality: "orig", busy: null })
 
 /** What the `load` hook is given: give the element this Copy under `token`. */
 export interface CopyLoad {
@@ -49,6 +56,8 @@ export interface CopyLoad {
   play: boolean
   announce: boolean
   token: number
+  /** The Copy plays as a Live stream: the session starts it itself after this hook; the hook gives no file. */
+  live: boolean
 }
 
 /** Where the next metadata puts the playhead, and whether it then plays. `announce`: say "Resuming at" (TV). */
@@ -58,7 +67,7 @@ export interface Pending {
   announce: boolean
 }
 
-/** A Copy to attach. Without `src` the element is left alone (a Live stream asked for first, hls.js): `load` follows. */
+/** A Copy to attach. Without `src` the element is left alone (a Live stream: the `LiveElement` gives it its source). */
 export interface AttachTarget {
   copyId: number
   at: number
@@ -80,20 +89,20 @@ export interface PlaybackHooks {
   playRefused?(): void
   /**
    * A Copy is starting (the load has begun, before any Fallback wait): the Player's per-load duties (web: Resume
-   * allowed or not for the Playlist, the picked quality kept or back to Original). Return true when the Copy will
-   * play as a Live stream: then no Fallback is waited for.
+   * allowed or not for the Playlist).
    */
-  starting?(copyId: number, copy: CopyDto | undefined): boolean | void
+  starting?(copyId: number, copy: CopyDto | undefined): void
   /**
-   * Give the element the Copy under `l.token`: a file through `attach({ ..., src, keyframes: "poll" }, token)`, or a
-   * Live stream (the Player's until #269). Every load the session starts ends here.
+   * Every load the session starts ends here, under `l.token`: the Player's per-load duties (the seek throttle) and,
+   * unless `l.live`, giving the element the Copy's file through `attach({ ..., src, keyframes: "poll" }, token)`. A
+   * Live stream is started by the session itself afterwards.
    */
   load?(l: CopyLoad): void
-  /** No Copy is left: the Player's duties before the element is emptied (web lets go of hls.js; both show paused). */
+  /** No Copy is left: the Player's duties before the element is emptied (both show paused). */
   emptied?(): void
   /**
-   * An element error the Player takes itself, before the session asks why (web: a Live stream's, #269, and a Home
-   * Server Copy's while the Home Server is away, #270). True: handled, the session does nothing more.
+   * An element error the Player takes itself, before the session asks why (web: a Home Server Copy's while the Home
+   * Server is away, #270). True: handled, the session does nothing more.
    */
   mediaError?(copyId: number, at: number, play: boolean): boolean | Promise<boolean>
   /** The session refreshed the Video after an error (TV): the Player shows the fresh one. */
@@ -116,6 +125,8 @@ export interface PlaybackSessionOptions {
   settings: PlaybackSettings
   /** Which Copies the play may use and what a switch says (one per side); without: the Video's own order. */
   copies?: CopyRules
+  /** The element side of a Live stream (hls.js, native HLS); without one a Live stream cannot start and the Copy plays at Original. */
+  live?: LiveElement
   /** Transient messages (the OSD): a Copy switch, a Copy back. Reassignable like `hooks`. */
   say?: (text: string, ms?: number) => void
   hooks?: PlaybackHooks
@@ -141,6 +152,7 @@ export class PlaybackSession {
   private readonly clock: Clock
   private readonly settings: PlaybackSettings
   private readonly rules: CopyRules
+  private readonly liveEl: LiveElement | null
   private readonly listeners = new Set<(s: PlaybackState) => void>()
   private s: PlaybackState = initialPlaybackState()
   private tok = 0
@@ -166,6 +178,7 @@ export class PlaybackSession {
     this.clock = o.clock ?? realClock
     this.settings = o.settings
     this.rules = o.copies ?? plainCopyRules
+    this.liveEl = o.live ?? null
     this.say = o.say ?? (() => {})
     this.hooks = o.hooks ?? {}
     this.resume = o.resume ?? null
@@ -185,6 +198,9 @@ export class PlaybackSession {
   }
   get keyframes(): number[] | null {
     return this.s.keyframes
+  }
+  get quality(): LiveQuality {
+    return this.s.quality
   }
   /** Metadata loaded and the start position applied: only then may Resume be written. */
   get started(): boolean {
@@ -257,13 +273,43 @@ export class PlaybackSession {
     this.play0 = play
     this.set({ preparing: null })
     const copy = this.find(copyId)
-    const live = this.hooks.starting?.(copyId, copy) === true
+    // another Copy keeps the picked quality when it offers it, else plays at Original (home-server-spec 7.1)
+    if (copy) this.set({ quality: keepQuality(this.s.quality, copy.width, copy.height) })
+    this.hooks.starting?.(copyId, copy)
+    const live = this.isLive(copy, this.s.quality) // a Live stream is made from the file itself: no Fallback to wait for
     if (this.settings.prepareFallbacks && !live && (o.prepare || (copy && needsPrepare(copy)))) {
       const ok = await this.prepare(copyId, token)
       if (!this.isCurrent(token)) return
       if (!ok) return this.lose(copyId, true, at, play)
     }
-    this.hooks.load?.({ copyId, copy, at, play, announce: o.announce ?? false, token })
+    this.liveEl?.stop() // an earlier Live stream is let go before the element gets another source
+    const l: CopyLoad = { copyId, copy, at, play, announce: o.announce ?? false, token, live }
+    this.hooks.load?.(l)
+    if (live) this.startLive(l, this.s.quality)
+  }
+
+  /**
+   * The Live quality pick (home-server-spec 7.1), for this play only and never remembered: the same Copy at the same
+   * place and play state. A Live stream is asked for first (when this pick or the Copy needs one), so a busy server is
+   * said and the play goes on as it was; a refused one is said (web).
+   */
+  async pickQuality(q: LiveQuality) {
+    const el = this.el
+    const id = this.s.copyId
+    if (id == null || !el || q === this.s.quality) return
+    const o = this.settings.live
+    if (this.isLive(this.find(id), q)) {
+      const ans = await this.server.live?.(id, q).catch((): LiveAnswer => ({ status: "ok" }))
+      if (this.s.copyId !== id || this.closed) return
+      if (ans?.status === "busy") return this.say(busyMessage(ans.holders, o.serverName(id)), o.busyMs)
+      if (ans?.status === "refused") return this.say(`${qualityLabel(q)} is not available: ${ans.reason}`, 3000)
+    }
+    const pos = el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0)
+    const play = this.isStarted ? !el.paused : o.pickPlaysBeforeStart || this.pend.play
+    this.writeResume()
+    this.set({ quality: q })
+    this.say(`Quality: ${qualityLabel(q)}`)
+    void this.openCopy(id, pos, play)
   }
 
   /**
@@ -316,6 +362,11 @@ export class PlaybackSession {
     if (cur && (!cur.available || cur.missing)) this.lose(cur.id, false)
   }
 
+  /** A Live stream is needed: a quality below Original, or a Copy that plays only as one (`CopyRules.needsLive`). */
+  private isLive(copy: CopyDto | undefined, q: LiveQuality): boolean {
+    return q !== "orig" || (!!copy && !!this.rules.needsLive?.(copy))
+  }
+
   /** Keep a place while nothing plays (web "homedown", TV "busy"): where `copiesChanged` and Retry play on from. */
   keep(at: number, play: boolean) {
     this.play0 = play
@@ -326,7 +377,7 @@ export class PlaybackSession {
   /** A new load: bump the token, name the Copy, show `loading` (`openCopy` begins before it waits out a Fallback). */
   begin(copyId: number): number {
     const token = ++this.tok
-    this.set({ phase: "loading", copyId, shownId: copyId })
+    this.set({ phase: "loading", copyId, shownId: copyId, busy: null })
     return token
   }
 
@@ -368,6 +419,7 @@ export class PlaybackSession {
   stop() {
     this.tok++
     this.isStarted = false
+    this.liveEl?.stop()
     if (this.settings.releaseCopyOnStop) this.set({ copyId: null })
   }
 
@@ -376,7 +428,7 @@ export class PlaybackSession {
     this.set({ copyId: null })
   }
 
-  /** Show a phase the session does not drive yet: `busy` (the TV's Live stream, #269) and `homedown` (web, #270). */
+  /** Show a phase the session does not drive yet: `homedown` (web, #270). */
   show(phase: PlaybackPhase) {
     this.set({ phase })
   }
@@ -457,6 +509,7 @@ export class PlaybackSession {
   close() {
     this.tok++
     this.closed = true
+    this.liveEl?.stop()
     this.setElement(null)
     this.listeners.clear()
   }
@@ -479,6 +532,65 @@ export class PlaybackSession {
     this.set({ phase: "ready", reconnecting: false })
     this.hooks.started?.(p)
     if (p.play) el.play().catch(() => this.hooks.playRefused?.())
+  }
+
+  /**
+   * Give the element the Live stream (`l.live`, after the Player's `load` hook): TV asks for its playlist first, so a
+   * busy server is said, not a broken Copy; web goes straight to the element. A Live stream's segment starts stand in
+   * for the Keyframe index: no poll.
+   */
+  private startLive(l: CopyLoad, q: LiveQuality) {
+    if (this.attach({ copyId: l.copyId, at: l.at, play: l.play, announce: l.announce }, l.token) == null) return
+    const asking = this.settings.live.probeOnLoad ? this.server.live?.(l.copyId, q) : undefined
+    if (!asking) return this.beginStream(l, q)
+    void asking.catch((): LiveAnswer => ({ status: "ok" })).then((ans) => {
+      if (!this.isCurrent(l.token)) return
+      if (ans.status !== "busy") return this.beginStream(l, q)
+      const msg = busyMessage(ans.holders, this.settings.live.serverName(l.copyId))
+      if (q !== "orig" && !(l.copy && this.rules.needsLive?.(l.copy))) {
+        // a picked quality the server cannot make: the Copy plays as it is
+        this.say(`${msg}: back to Original`, this.settings.live.busyMs)
+        this.set({ quality: "orig" })
+        return void this.openCopy(l.copyId, l.at, l.play, { announce: l.announce })
+      }
+      // the Copy needs the stream: it waits, with no Copy playing, until the Player asks again
+      this.keep(l.at, l.play)
+      this.release()
+      this.set({ busy: msg, phase: "busy" })
+    })
+  }
+
+  private beginStream(l: CopyLoad, q: LiveQuality) {
+    const el = this.el
+    if (!el || !this.isCurrent(l.token)) return
+    if (!this.liveEl?.start(el, l.copyId, q, l.at, () => void this.liveFailed(l.copyId, q))) {
+      this.say("This browser plays no Live stream: back to Original", 3000)
+      this.set({ quality: "orig" })
+      this.hooks.load?.({ ...l, live: false })
+      return
+    }
+    // seeks snap to segment starts, where every segment begins on a keyframe (home-server-spec 7.2)
+    this.load(l.token, { keyframes: liveSegmentStarts(l.copy?.durationS ?? this.video?.durationS ?? null) })
+  }
+
+  /** A Live stream failed outside the element's `error` (hls.js giving up): as an element error on a Live stream. */
+  private async liveFailed(copyId: number, q: LiveQuality) {
+    const el = this.el
+    if (!this.settings.live.fallsBackToOriginal || this.s.copyId !== copyId || this.s.quality !== q || !el) return
+    const pos = this.isStarted ? el.currentTime : this.pend.at
+    const play = this.isStarted ? !el.paused : this.pend.play
+    if (this.hooks.mediaError && (await this.hooks.mediaError(copyId, pos, play))) return
+    await this.fallBackToOriginal(copyId, q, pos, play)
+  }
+
+  /** A Live stream failed: a busy server is said; either way the Copy plays on at Original from the same place. */
+  private async fallBackToOriginal(copyId: number, q: LiveQuality, pos: number, play: boolean) {
+    const ans = await this.server.live?.(copyId, q).catch((): LiveAnswer => ({ status: "ok" }))
+    if (this.closed || this.s.copyId !== copyId || this.s.quality !== q) return
+    const o = this.settings.live
+    this.say(ans?.status === "busy" ? `${busyMessage(ans.holders, o.serverName(copyId))}: back to Original` : `The ${qualityLabel(q)} Live stream stopped: back to Original`, o.busyMs)
+    this.set({ quality: "orig" })
+    void this.openCopy(copyId, pos, play)
   }
 
   /** The Copy's Keyframe index (spec 4.1): a Copy being indexed is polled, one that cannot be is left exact. */
@@ -527,6 +639,7 @@ export class PlaybackSession {
     const play = this.isStarted ? !el.paused : this.pend.play
     if (this.hooks.mediaError && (await this.hooks.mediaError(id, pos, play))) return
     if (!this.isCurrent(token)) return
+    if (this.settings.live.fallsBackToOriginal && this.s.quality !== "orig") return void this.fallBackToOriginal(id, this.s.quality, pos, play)
     const p = this.settings.retry
     const counts = { decodeRetried: this.decodeRetried.has(id), netTries: this.netTries, outageTries: this.outageTries, hiccupTries: this.hiccups.get(id) ?? 0 }
     let act: PlayErrorAction

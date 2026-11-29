@@ -15,14 +15,15 @@ import type { ChapterDto, CopyDto, SongDto, VideoDto } from "../shared/types"
 import { AudioEngine } from "../web/audioEngine"
 import { artistSlot } from "../web/ui"
 import { AudioChain, audioTag, type AudioMode } from "./audioChain"
-import { REMUX_MESSAGE, busyMessage, failedMessage, liveUrl, pickPlayable, playsLive } from "./copies"
-import { keepQuality, liveSegmentStarts, qualityLabel, qualityOptions, type LiveQuality } from "../shared/liveQuality"
+import { REMUX_MESSAGE, failedMessage, pickPlayable } from "./copies"
+import { qualityLabel, qualityOptions, type LiveQuality } from "../shared/liveQuality"
 import { copyRows } from "./copyList"
 import { api, url, writes } from "./data"
 import { useKeyHandler } from "./input"
 import { lyricsView, nextScript, noLyricsReason, songTarget } from "./lyrics"
 import { openTag } from "./open"
 import { tvCopyRules } from "./playbackCopies"
+import { tvLiveElement } from "./playbackLive"
 import { tvPlaybackServer } from "./playbackServer"
 import { PlaybackSession, initialPlaybackState, type PlaybackState } from "../shared/playback/session"
 import { TV_SETTINGS } from "../shared/playback/ports"
@@ -85,19 +86,13 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
   const [ps, setPs] = useState<PlaybackState>(initialPlaybackState)
   const [session] = useState(() => {
-    const s = new PlaybackSession({ server: tvPlaybackServer, settings: TV_SETTINGS, copies: tvCopyRules })
+    const s = new PlaybackSession({ server: tvPlaybackServer, settings: TV_SETTINGS, copies: tvCopyRules, live: tvLiveElement })
     s.subscribe(setPs)
     return s
   })
   const phase = ps.phase
   const copyId = ps.shownId
-  const [busyText, setBusyText] = useState<string | null>(null) // the server's two Live streams are taken
-  const [quality, setQualityState] = useState<LiveQuality>("orig") // Original on every play, never remembered (home-server-spec 7.1)
-  const Q = useRef<LiveQuality>("orig")
-  const setQuality = (q: LiveQuality) => {
-    Q.current = q
-    setQualityState(q)
-  }
+  const quality = ps.quality // Original on every play, never remembered (home-server-spec 7.1)
   const [t, setT] = useState(0)
   const [paused, setPaused] = useState(true)
   const [needsEnter, setNeedsEnter] = useState(false)
@@ -235,39 +230,14 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // ---- loading a Copy ----
   // The session opens the Video, retries and fails over (src/shared/playback/session.ts); it calls `attach` (the
   // `load` hook) to give the element the Copy under its load token: the file, or a Live stream.
-  const attach = (c: CopyDto, at: number, play: boolean, announce: boolean, token: number) => {
-    const v = vid.current
-    if (!v) return
+  const attach = (c: CopyDto, at: number, play: boolean, announce: boolean, token: number, live: boolean) => {
+    if (!vid.current) return
     throttle.current.reset()
     R.current.seekTarget = null
     setNeedsEnter(false)
-    setBusyText(null)
-    const q = keepQuality(Q.current, c.width, c.height) // another Copy keeps the pick when it offers it
-    if (q !== Q.current) setQuality(q)
-    if (!playsLive(c, q)) {
-      // the session polls the Keyframe index while the Copy is indexed (202): exact seeks until it arrives
-      session.attach({ copyId: c.id, at, play, announce, src: url(c.url), keyframes: "poll" }, token)
-      return
-    }
-    if (session.attach({ copyId: c.id, at, play, announce }, token) == null) return
-    // a Live stream (home-server-spec 7.1): ask for its playlist first, so a busy server is said, not a broken Copy;
-    // seeks snap to segment starts, where every segment begins with a keyframe
-    void api.liveBusy(liveUrl(c.id, q)).then((holders) => {
-      if (!session.isCurrent(token)) return
-      if (holders && q !== "orig" && c.tv.order !== "live") {
-        // a picked quality the server cannot make: the Copy plays as it is
-        say(`${busyMessage(holders)}: back to Original`, 4000)
-        setQuality("orig")
-        return void session.openCopy(c.id, at, play, { announce })
-      }
-      if (holders) {
-        session.keep(at, play)
-        session.release()
-        setBusyText(busyMessage(holders))
-        return session.show("busy")
-      }
-      session.load(token, { keyframes: liveSegmentStarts(c.durationS), src: url(liveUrl(c.id, q)) })
-    })
+    // a Live stream is the session's (it asks for the playlist first and starts it through `tvLiveElement`); this gives a file
+    // the session polls the Keyframe index while the Copy is indexed (202): exact seeks until it arrives
+    if (!live) session.attach({ copyId: c.id, at, play, announce, src: url(c.url), keyframes: "poll" }, token)
   }
 
   const pickCopy = (index: number) => {
@@ -275,23 +245,11 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     if (row) session.pickCopy(row.id) // exact seek at the same time; the choice is never remembered
   }
 
-  /** The quality list's row `index` (home-server-spec 7.1): a busy server is asked first, so the play goes on as it was. */
-  const pickQuality = async (index: number) => {
-    const r = R.current
+  /** The quality list's row `index` (home-server-spec 7.1): the session asks a busy server first, so the play goes on as it was. */
+  const pickQuality = (index: number) => {
     const c = S.current.copies.find((x) => x.id === session.copyId)
-    const v = vid.current
     const q = c ? qualityOptions(c.width, c.height)[index] : undefined
-    if (!c || !v || !q || q === Q.current) return
-    if (playsLive(c, q)) {
-      const holders = await api.liveBusy(liveUrl(c.id, q))
-      if (session.copyId !== c.id) return
-      if (holders) return say(busyMessage(holders), 4000)
-    }
-    const pos = v.readyState > 0 ? v.currentTime : r.lastPos
-    writeResume()
-    setQuality(q)
-    say(`Quality: ${qualityLabel(q)}`)
-    void session.openCopy(c.id, pos, !v.paused || !session.started)
+    if (q) void session.pickQuality(q)
   }
 
   // ---- seeking (spec 3.3) ----
@@ -497,9 +455,9 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       if (announce) say(`Resuming at ${fmtClock(at)}`)
     },
     playRefused: () => setNeedsEnter(true),
-    load: ({ copyId: id, copy, at, play, announce, token }) => {
+    load: ({ copyId: id, copy, at, play, announce, token, live }) => {
       const c = copy ?? S.current.copies.find((x) => x.id === id)
-      if (c) attach(c, at, play, announce, token)
+      if (c) attach(c, at, play, announce, token, live)
     },
     emptied: () => setPaused(true),
     // the session asked the server after an error: show the fresh Video
@@ -761,7 +719,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       <div class="pl-vid">
         <video key={gen} ref={vid} muted={muted()} playsInline preload="auto" />
         {phase !== "ready" && phase !== "loading" && (
-          <div class="plmsg">{!video ? "This Video is not in the library." : phase === "busy" ? (busyText ?? REMUX_MESSAGE) : phase === "failed" && ps.failedCopy ? failedMessage(ps.failedCopy) : "Copy unavailable"}</div>
+          <div class="plmsg">{!video ? "This Video is not in the library." : phase === "busy" ? (ps.busy ?? REMUX_MESSAGE) : phase === "failed" && ps.failedCopy ? failedMessage(ps.failedCopy) : "Copy unavailable"}</div>
         )}
         {ps.reconnecting && phase === "loading" && <div class="plmsg">Lost the Library Server · retrying…</div>}
         {needsEnter && <div class="plmsg over">Press Enter to play</div>}

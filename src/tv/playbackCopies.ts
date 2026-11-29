@@ -2,7 +2,7 @@
 // stream (`pickPlayable`), and the TV's wording of a Copy switch.
 
 import type { CopyRules } from "../shared/playback/ports"
-import { pickPlayable } from "./copies"
+import { pickPlayable, tvPlays } from "./copies"
 import { copyLabel } from "./copyList"
 
 export const tvCopyRules: CopyRules = {
@@ -11,5 +11,6 @@ export const tvCopyRules: CopyRules = {
   next: (v, lostId, failed) => pickPlayable(v.copies, new Set([...failed, lostId]))?.copy ?? null,
   switching: (n) => ({ text: `Switching to ${n.rootKind} Copy · ${copyLabel(n)}`, ms: 3000 }),
   picked: (c) => ({ text: c ? `Copy: ${copyLabel(c)} · ${c.rootKind}` : "Copy" }),
+  needsLive: (c) => !tvPlays(c),
   back: (b) => ({ text: `Copy available again · ${copyLabel(b)}`, ms: 2600 }),
 }

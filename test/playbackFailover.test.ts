@@ -55,7 +55,7 @@ describe("opening a Video", () => {
     expect(r.session.pending).toEqual({ at: 12, play: true, announce: true });
     r.el.metadata();
     expect(r.el.currentTime).toBe(12);
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
   });
 
   test("no Copy to play: Copy unavailable, its place kept", async () => {
@@ -87,7 +87,7 @@ describe("TV: retry (TV_SETTINGS.retry)", () => {
     expect(r.session.state).toMatchObject({ phase: "failed", hold: 42, failedCopy: { id: 1 } });
     expect(r.el.calls.slice(-3)).toEqual(["pause", "empty", "load "]);
     expect(r.emptied()).toBe(1);
-    expect(r.session.copyId).toBeNull(); // TV lets go of it
+    expect(r.session.state.copyId).toBeNull(); // TV lets go of it
     await r.clock.advance(60_000);
     expect(loads(r.el).length).toBe(3); // nothing more
   });
@@ -120,9 +120,9 @@ describe("TV: retry (TV_SETTINGS.retry)", () => {
     }
     r.el.fail(NETWORK);
     await flush();
-    expect(r.session.phase).toBe("ready"); // a 5th error is a first one again
+    expect(r.session.state.phase).toBe("ready"); // a 5th error is a first one again
     await r.clock.advance(1500);
-    expect(r.session.phase).toBe("loading");
+    expect(r.session.state.phase).toBe("loading");
   });
 
   test("an outage backs off (1.5, 3, 5 s…) for as long as it takes, then plays on at the same place", async () => {
@@ -225,7 +225,7 @@ describe("Copy failover", () => {
     expect(t.said.at(-1)).toBe("Copy available again · mp4 · h264 aac · 1080p");
     expect(t.session.pending).toMatchObject({ at: 42, play: false });
     t.session.copiesChanged(videoOf([copyOf(1, { missing: true })])); // still loading: the TV waits
-    expect(t.session.phase).toBe("loading");
+    expect(t.session.state.phase).toBe("loading");
 
     const w = rig(WEB_SETTINGS);
     w.session.open(videoOf([copyOf(1), copyOf(2)]), () => ({ at: 5 }));
@@ -354,7 +354,7 @@ describe("web: the 503 path (WEB_SETTINGS.retry)", () => {
       r.server.setFileStatus(1, status);
       r.el.fail(DECODE);
       await flush();
-      expect(r.session.phase).toBe("failed");
+      expect(r.session.state.phase).toBe("failed");
     }
   });
 
@@ -370,6 +370,6 @@ describe("web: the 503 path (WEB_SETTINGS.retry)", () => {
     expect(r.el.src).toBe("/f/2");
     expect(r.session.state).toMatchObject({ phase: "preparing", copyId: 2 }); // up until the metadata, as before
     r.el.metadata();
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
   });
 });

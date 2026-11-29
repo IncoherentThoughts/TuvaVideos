@@ -247,7 +247,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
 
   /** The quality list's row `index` (home-server-spec 7.1): the session asks a busy server first, so the play goes on as it was. */
   const pickQuality = (index: number) => {
-    const c = S.current.copies.find((x) => x.id === session.copyId)
+    const c = S.current.copies.find((x) => x.id === session.state.copyId)
     const q = c ? qualityOptions(c.width, c.height)[index] : undefined
     if (q) void session.pickQuality(q)
   }
@@ -562,7 +562,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // a new element after the Web Audio chain failed: put the same Copy back at the same time
   useEffect(() => {
     if (gen === 0) return
-    const c = S.current.copies.find((x) => x.id === session.copyId)
+    const c = S.current.copies.find((x) => x.id === session.state.copyId)
     if (c) void session.openCopy(c.id, session.pending.at, session.pending.play)
   }, [gen])
 

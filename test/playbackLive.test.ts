@@ -11,6 +11,7 @@ import { webCopyRules } from "../src/web/playbackCopies";
 import { FakeLive, FakeVideo, ManualClock, MemoryServer, copyOf, flush, videoOf } from "./helpers/playback";
 
 const NETWORK = 2;
+const DECODE = 3;
 const TV_LIVE_COPY = { tv: { decision: null, order: "live" } } as const;
 
 function rig(settings: PlaybackSettings = WEB_SETTINGS) {
@@ -54,12 +55,12 @@ describe("a Copy that needs a Live stream", () => {
     expect(r.server.liveAsks).toEqual(["1@orig"]);
     expect(r.live.calls).toEqual(["stop", "start 1@orig from 12"]);
     expect(r.el.src).toBe("/live/1?q=orig");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.session.keyframes).toEqual([0, 10, 20, 30]);
     expect(r.server.asked).toEqual([]); // no Keyframe poll for a Live stream
     r.el.metadata(35);
     expect(r.el.currentTime).toBe(12);
-    expect(r.session.phase).toBe("ready");
+    expect(r.session.state.phase).toBe("ready");
   });
 
   test("a file Copy asks no Live stream and polls the Keyframe index", async () => {
@@ -84,11 +85,10 @@ describe("a Copy that needs a Live stream", () => {
     r.server.setLive(1, { status: "busy", holders });
     r.session.open(videoOf([copyOf(1, TV_LIVE_COPY)]), () => ({ at: 30 }), false);
     await flush();
-    expect(r.session.phase).toBe("busy");
+    expect(r.session.state.phase).toBe("busy");
     expect(r.session.state.busy).toBe("The server is busy streaming to Living Room TV (Song)");
     expect(r.session.state.hold).toBe(30);
-    expect(r.session.copyId).toBeNull();
-    expect(r.session.wasPlaying).toBe(false);
+    expect(r.session.state).toMatchObject({ copyId: null, shownId: 1 }); // no Copy playing; the picker still marks it
     expect(r.live.calls).toEqual(["stop"]); // nothing started
     // asked again (the Player's library poll): it plays from the kept place, and the message is gone
     r.server.setLive(1, { status: "ok" });
@@ -103,10 +103,10 @@ describe("picking a quality", () => {
   test("reloads the same Copy at the same place and play state; Original is the default", async () => {
     const r = rig();
     await playing(r, one, 42, true);
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     await r.session.pickQuality("720");
     await flush();
-    expect(r.session.quality).toBe("720");
+    expect(r.session.state.quality).toBe("720");
     expect(r.said.at(-1)).toBe("Quality: 720p");
     expect(r.el.src).toBe("/live/1?q=720");
     expect(r.session.pending).toEqual({ at: 42, play: true, announce: false });
@@ -147,7 +147,7 @@ describe("picking a quality", () => {
     r.session.close();
     const r2 = rig();
     await playing(r2, one);
-    expect(r2.session.quality).toBe("orig");
+    expect(r2.session.state.quality).toBe("orig");
   });
 
   test("another Copy keeps the pick when it offers it, else plays at Original", async () => {
@@ -158,10 +158,10 @@ describe("picking a quality", () => {
     await flush();
     r.session.pickCopy(3);
     await flush();
-    expect(r.session.quality).toBe("480"); // Copy 3 is 1080p: 480p is offered
+    expect(r.session.state.quality).toBe("480"); // Copy 3 is 1080p: 480p is offered
     r.session.pickCopy(2);
     await flush();
-    expect(r.session.quality).toBe("orig"); // Copy 2 is 360p: 480p is not
+    expect(r.session.state.quality).toBe("orig"); // Copy 2 is 360p: 480p is not
     expect(r.el.src).toBe("/f/2");
   });
 
@@ -173,7 +173,7 @@ describe("picking a quality", () => {
     await r.session.pickQuality("720");
     await flush();
     expect(r.said.at(-1)).toBe("This Mac is busy streaming to Living Room TV (Song)");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.el.src).toBe("/f/1");
     expect(r.el.calls.length).toBe(calls); // the element was left alone
     expect(r.live.calls).toEqual(["stop"]);
@@ -199,7 +199,7 @@ describe("picking a quality", () => {
     r.server.setLive(1, { status: "refused", reason: "ffmpeg missing" });
     await r.session.pickQuality("720");
     expect(r.said.at(-1)).toBe("720p is not available: ffmpeg missing");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
   });
 
   test("TV: a pick answered busy at the load plays the Copy as it is, said, at the same place", async () => {
@@ -209,10 +209,10 @@ describe("picking a quality", () => {
     await r.session.pickQuality("720");
     await flush();
     expect(r.said).toContain("The server is busy streaming to Living Room TV (Song): back to Original");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.el.src).toBe("/f/1");
     expect(r.session.pending.at).toBe(42);
-    expect(r.session.phase).toBe("loading");
+    expect(r.session.state.phase).toBe("loading");
   });
 
   test("a browser that plays no Live stream says so and plays Original", async () => {
@@ -222,7 +222,7 @@ describe("picking a quality", () => {
     await r.session.pickQuality("720");
     await flush();
     expect(r.said.at(-1)).toBe("This browser plays no Live stream: back to Original");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.el.src).toBe("/f/1");
     expect(r.session.pending.at).toBe(42);
   });
@@ -245,7 +245,7 @@ describe("a Live stream failing mid-play", () => {
     r.el.fail(NETWORK);
     await flush();
     expect(r.said.at(-1)).toBe("The 720p Live stream stopped: back to Original");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.el.src).toBe("/f/1");
     expect(r.session.pending).toEqual({ at: 123, play: true, announce: false });
   });
@@ -255,7 +255,7 @@ describe("a Live stream failing mid-play", () => {
     await onStream(r);
     r.live.fatal!();
     await flush();
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.session.pending.at).toBe(123);
   });
 
@@ -266,7 +266,7 @@ describe("a Live stream failing mid-play", () => {
     r.el.fail(NETWORK);
     await flush();
     expect(r.said.at(-1)).toBe("This Mac is busy streaming to Living Room TV (Song): back to Original");
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
   });
 
   test("an answer that comes after the user went back to Original is dropped", async () => {
@@ -278,7 +278,7 @@ describe("a Live stream failing mid-play", () => {
     await r.session.pickQuality("orig"); // ... and meanwhile the user picks Original
     r.server.release();
     await flush();
-    expect(r.session.quality).toBe("orig");
+    expect(r.session.state.quality).toBe("orig");
     expect(r.said.some((t) => t.includes("stopped"))).toBe(false);
   });
 
@@ -294,7 +294,7 @@ describe("a Live stream failing mid-play", () => {
     r.server.videoAnswer = one;
     r.el.fail(NETWORK);
     await r.clock.advance(1500);
-    expect(r.session.quality).toBe("720");
+    expect(r.session.state.quality).toBe("720");
     expect(r.live.calls.at(-1)).toBe("start 1@720 from 80");
     expect(r.said.some((t) => t.includes("stopped"))).toBe(false);
   });
@@ -311,15 +311,12 @@ describe("dropping the stream", () => {
     expect(r.live.calls.slice(before)).toEqual(["stop"]);
   });
 
-  test("so does stop() (nothing plays any more), and every new load drops the old stream first", async () => {
+  test("every new load drops the old stream first", async () => {
     const r = rig();
     await playing(r, one);
     await r.session.pickQuality("720");
     await flush();
     expect(r.live.calls.slice(-2)).toEqual(["stop", "start 1@720 from 42"]);
-    const before = r.live.calls.length;
-    r.session.stop();
-    expect(r.live.calls.slice(before)).toEqual(["stop"]);
   });
 
   test("a Live stream failing over to no Copy is dropped with the element emptied", async () => {
@@ -328,8 +325,13 @@ describe("dropping the stream", () => {
     r.session.open(videoOf([copyOf(1, TV_LIVE_COPY)]), () => ({ at: 5 }));
     await flush();
     r.el.metadata(600);
-    r.session.lose(1, true);
+    r.server.videoAnswer = videoOf([copyOf(1, TV_LIVE_COPY)]);
+    r.el.fail(DECODE); // an ordinary media error: one retry, then the Copy is lost with nothing to fail over to
+    await flush();
+    await r.clock.advance(1500);
+    r.el.fail(DECODE);
+    await flush();
     expect(r.live.calls.at(-1)).toBe("stop");
-    expect(r.session.phase).toBe("failed");
+    expect(r.session.state.phase).toBe("failed");
   });
 });

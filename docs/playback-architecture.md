@@ -51,7 +51,7 @@ Decided 2026-11-29 in the grilling for [Map #265](https://github.com/IncoherentT
 
 ### Interface
 
-As shipped in #266, #267, #268 and #269 (`src/shared/playback/session.ts`, `ports.ts`, `retry.ts`). Since #268 the Players open a Video and pick Copies through the session; the session retries, prepares and fails over itself, and calls the Player back (`hooks.load`) to give the element a Copy. The Live stream lifecycle (#269) is in the session too: `pickQuality`, a Live stream started through the Player's `LiveElement`, busy, fall back to Original, dropped on `stop()`/`close()`.
+As shipped in #266–#271 (`src/shared/playback/session.ts`, `ports.ts`, `retry.ts`). The Players open a Video and pick Copies through the session; the session retries, prepares and fails over itself, and calls the Player back (`hooks.load`) to give the element a Copy. The Live stream lifecycle is in the session too: `pickQuality`, a Live stream started through the Player's `LiveElement`, busy, fall back to Original, dropped on every load, on losing the last Copy and on `close()`. #271 narrowed the interface to what a Player calls: `lose`, `keep`, `stop`, `begin`, `release`, `load`, `isCurrent` and the `wasPlaying`, `token`, `phase`, `copyId`, `quality` getters are no longer public (the session uses them inside; tests reach the same behaviour through `open`, `pickCopy`, `pickQuality`, `copiesChanged`, `retryHome`, element events, the fake server and the clock). `phase`, `copyId` and `quality` are read from `session.state`.
 
 ```ts
 new PlaybackSession({ element?, server, clock?, settings, copies?: CopyRules, say?, hooks?, resume?: ResumeSource, knownResume? })
@@ -60,26 +60,21 @@ new PlaybackSession({ element?, server, clock?, settings, copies?: CopyRules, sa
 session.open(video, start: (copy | null) => { at, announce? }, play = true)  // the Preferred Copy, else "unavailable" at start(null).at
 session.openCopy(copyId, at, play, { announce?, prepare? })  // a new load: Fallback waited out (web), then hooks.load
 session.pickCopy(copyId)            // the user's pick: same place and play state, a failed Copy gets another chance
-session.lose(copyId, markFailed, at?, play?)  // next Copy at the same place, else "unavailable"/"failed", element emptied
 session.copiesChanged(video, play?) // the library moved: a Copy back after "unavailable" plays from `hold`; a lost one fails over
-session.keep(at, play)              // a place kept while nothing plays (web "homedown", TV "busy")
 session.video = video               // reassigned by the Player each render (like hooks); open/copiesChanged/TV refresh set it too
 session.say = (text, ms?) => …      // reassignable; a switch and a Copy back are said through it
 // media errors: the session listens to the element's "error" and runs the retry policy (below); no call
+// a lost Copy (Root unmounted, broken) fails over or stops by itself: lose/keep/stop are private since #271
 
 // Live stream (#269)
 session.pickQuality(q)              // the quality pick: same place and play state; a busy server is asked first and said
-session.quality                     // also in the snapshot; Original on every play, never remembered, kept across Copies that offer it
+// the quality is in the snapshot (state.quality): Original on every play, never remembered, kept across Copies that offer it
 
-// low level, used by the Players' hooks (#270 moves its callers in)
+// what the Players still call to drive a load or the screen (#271 kept these: a smaller call is not a mechanical change)
 session.setElement(el)              // the element to play in; a replaced one's events stop counting (TV swaps it, Web Audio)
-session.begin(copyId): token        // openCopy's first step (the Players no longer call it)
-session.attach(target, token?)      // Copy at a position; play/pause waits for the metadata. No token: begins one
-session.load(token, { src?, keyframes? })  // source and Keyframe index for the attached Copy; no-op on a stale token
-session.setPending({ at, play, announce })  // where the next metadata starts (TV: a new element)
-session.stop()                      // nothing plays: token bumped, not started; TV also lets go of the Copy id (web: homedown keeps it)
-session.release()                   // let go of the Copy id only (TV: a busy Live stream)
-session.show(phase)                 // a phase the Player drives itself (TV "unavailable"); "homedown" is the session's
+session.attach(target, token?)      // Copy at a position, called from hooks.load with the load's token; play/pause waits for the metadata; web passes `src` + `keyframes: "poll"` in the one call
+session.setPending({ at, play, announce })  // TV: where the next metadata starts when a new element replaces the old (Web Audio chain failed)
+session.show(phase)                 // TV: "unavailable" when the Video cannot be fetched at mount (no Video to open)
 
 // Home Server Copies (#270, web: settings.home)
 session.retryHome()                 // Retry on "homedown": ask again (`retrying`), load the same Copy at `hold` when it answers
@@ -98,14 +93,14 @@ session.produced()                  // this player played or its user seeked: it
 session.followResume(stored): number | null  // another player moved it while paused: where to seek, else null (TV-8)
 session.setKnown(resumeS)           // the position as last read from the server
 session.subscribe((s: PlaybackState) => void): () => void
-session.isCurrent(token) · .started · .pending · .copyId · .keyframes · .phase · .state · .wasPlaying · .failed   // synchronous reads
+.state · .started · .pending · .keyframes · .failed   // synchronous reads (the snapshot has phase, copyId, quality, hold)
 
 type AttachTarget = { copyId, at, play, announce?, src?, keyframes?: "poll" | number[] }  // "poll": 60 tries, 3 s apart
 
 interface PlaybackState {
   phase: "loading" | "preparing" | "ready" | "busy" | "unavailable" | "failed" | "homedown"
-  copyId: number | null       // the Copy loaded or being loaded (TV: null after stop/release)
-  shownId: number | null      // the Copy last begun, which the pickers mark; kept through stop/release
+  copyId: number | null       // the Copy loaded or being loaded (TV: null after the last Copy is lost, or while busy)
+  shownId: number | null      // the Copy last begun, which the pickers mark; kept when the Copy is let go
   keyframes: number[] | null  // the Keyframe index once it arrived, or a Live stream's segment starts; null: exact seeks
   preparing: number | null    // a Fallback's progress (web), null while unknown; cleared on each load (#268)
   reconnecting: boolean       // a network or outage retry is under way (TV's "retrying…"); cleared at the metadata (#268)
@@ -152,7 +147,7 @@ interface CopyRules {         // per side: src/web/playbackCopies.ts, src/tv/pla
 
 **Resume.** A write is skipped before `started`, after `stop()`, while `allowResume(false)`, and while the position on screen is another player's (adopted, until `produced()`). There is no cached "Resume on" flag: `started` already says whether a Copy plays. The position is stored with `storedResume` on both sides (finished within 30 s of the end is 0, two decimals); web used to post it raw, and the server's `recordResume` rounds either way. `PlaybackServer.saveResume(write, leaving)`: the web adapter sends a beacon when `leaving` and a keepalive `fetch` otherwise; the TV adapter's `writes.resume` is a keepalive fetch either way. `leave()` writes before it closes, because `close()` drops the element. `lose` and `pickCopy` write before they stop or reload.
 
-**Load token.** Every load begins in `openCopy` (before any Fallback wait) and the `load` hook attaches under that token. The old Copy keeps playing on web while a Fallback is prepared: `begin` does not touch `started` or the element.
+**Load token.** Every load begins in `openCopy` (before any Fallback wait) and the `load` hook attaches under that token. The old Copy keeps playing on web while a Fallback is prepared: the session's `begin` (private) does not touch `started` or the element.
 
 **Retry and failover (#268).** The session listens to the element's `error` (through `setElement`, so a replaced TV element no longer counts). With a source set, it takes the position and play state (the element's once `started`, else the pending ones), offers the error to `hooks.mediaError`, then probes per `RetrySettings.probe` and asks `onPlayError` (`src/shared/playback/retry.ts`):
 
@@ -171,6 +166,8 @@ Every answer is checked against the load token taken at the error: a newer load,
 | #269 Live stream (done) | `pickQuality`, `onLiveError`, `dropLive`, the Live half of `attach` and `mediaError` (now `session.pickQuality`, `LiveElement`) | `pickQuality`, the Live half of `attach` (now the session); the library effect still rechecks `busy` |
 | #270 Home Server (done) | `homeDropped`, `holdHomeDown`, `retryHome`, the health check, the Home half of `mediaError`, negative-id routing (now `session.retryHome`, `settings.home`, `PlaybackServer.home`/`fileUrl`) | — |
 
+#271 (done): dead refs and an unused import left by the moves removed from both Players, the interface narrowed (above), the smoke of both Players run and recorded on the issue, and the **Drift found** lists of #274–#279 gathered on the Map for the owner.
+
 Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlist control, Studio playback, screenshots, Audio settings, views counted.
 
 ### Settings known so far
@@ -180,7 +177,7 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 | Retry (`retry`) | `WEB_RETRY`: drive hiccup, two more tries 1.5 s apart on `503`; Fallback not made: prepare; else lose as failed | `TV_RETRY`: outage backoff, four network retries, one decode retry |
 | Fallbacks (`prepareFallbacks`) | waited out, `preparing` | never (made at scan time) |
 | A lost Copy on a library poll (`loseOnlyWhenReady`) | lost in any phase but unavailable/failed | lost only once `ready` |
-| A Copy back after "unavailable" (`copiesChanged(video, play?)`) | plays as the last load did (`wasPlaying`) | plays if not paused or the pending play said so (the TV passes it) |
+| A Copy back after "unavailable" (`copiesChanged(video, play?)`) | plays as the last load did | plays if not paused or the pending play said so (the TV passes it) |
 | Copy ranking (`CopyRules`) | this Mac's usable Copies, then the Home Server's (`preferredCopies`, `bestCopy`/`nextCopy`) | `pickPlayable`: as-is before Live stream, local first |
 | Home Server Copies (`home`) | on: negative Copy ids, routed to `/home/…` by the adapter (`fileUrl`, `keyframes`, `live`, …); the Home Server asked after an error (`PlaybackServer.home`); a health check every 30 s (`home.checkMs`) | off |
 | Home Server Copy in a Resume write (`resumeNamesHomeCopy`) | `copyId: null` | names the Copy (TV has no Home Server Copies yet) |
@@ -201,4 +198,4 @@ Tickets add rows as they find drift.
 
 ### Testing
 
-Every behaviour moved gets a `bun test` case through the session's interface (`test/playbackSession.test.ts`, `playbackResume.test.ts`, `playbackFailover.test.ts`; the pure retry policy in `playbackRetry.test.ts`): fake `VideoPort`, in-memory `PlaybackServer`, manual clock, all in `test/helpers/playback.ts`. The Players themselves stay untested by `bun test` (no DOM library); each ticket smoke-tests both, muted, in the Browser pane, and the owner checks the real Samsung TV once at the end (#271).
+Every behaviour moved gets a `bun test` case through the session's interface (`test/playbackSession.test.ts`, `playbackResume.test.ts`, `playbackFailover.test.ts`; the pure retry policy in `playbackRetry.test.ts`): fake `VideoPort`, in-memory `PlaybackServer`, manual clock, all in `test/helpers/playback.ts`. The Players themselves stay untested by `bun test` (no DOM library); each ticket smoke-tests both, muted, in the Browser pane, and the owner checks the real Samsung TV once at the end (the HITL step of #271). Tests reach the session through its public interface only (`open`, `openCopy`, `pickCopy`, `pickQuality`, `copiesChanged`, `retryHome`, `attach`, element events, the fake server and clock); what is private (`lose`, `stop`, `begin`, `load`, …) is covered by driving those calls.

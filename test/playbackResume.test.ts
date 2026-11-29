@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { RESUME_INTERVAL_MS } from "../src/shared/resume";
 import { TV_SETTINGS, WEB_SETTINGS, type PlaybackSettings } from "../src/shared/playback/ports";
 import { PlaybackSession } from "../src/shared/playback/session";
-import { FakeVideo, ManualClock, MemoryServer } from "./helpers/playback";
+import { FakeVideo, ManualClock, MemoryServer, copyOf, videoOf } from "./helpers/playback";
 
 function rig(settings: PlaybackSettings = TV_SETTINGS, known: number | null = null) {
   const el = new FakeVideo();
@@ -69,9 +69,11 @@ describe("when Resume is written", () => {
   test("after stop() nothing is written (no Copy plays: the Resume position is kept as it was)", () => {
     const r = rig(WEB_SETTINGS);
     start(r);
-    r.session.stop();
+    r.session.copiesChanged(videoOf([copyOf(7, { available: false })])); // the Copy is lost, none left: nothing plays
+    const writes = r.server.resumes.length; // the write on losing it
     r.session.writeResume();
-    expect(r.server.resumes).toEqual([]);
+    r.session.tickResume();
+    expect(r.server.resumes.length).toBe(writes);
   });
 
   test("no write while a Playlist forbids it; again once it ends", () => {

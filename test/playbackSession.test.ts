@@ -4,7 +4,9 @@
 import { describe, expect, test } from "bun:test";
 import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, TV_SETTINGS, WEB_SETTINGS, type PlaybackSettings } from "../src/shared/playback/ports";
 import { PlaybackSession, type PlaybackHooks, type PlaybackState } from "../src/shared/playback/session";
-import { FakeVideo, ManualClock, MemoryServer, flush } from "./helpers/playback";
+import { tvCopyRules } from "../src/tv/playbackCopies";
+import { webCopyRules } from "../src/web/playbackCopies";
+import { FakeVideo, ManualClock, MemoryServer, copyOf, flush, videoOf } from "./helpers/playback";
 
 function rig(settings: PlaybackSettings = TV_SETTINGS, hooks?: PlaybackHooks) {
   const el = new FakeVideo();
@@ -30,7 +32,7 @@ describe("attaching a Copy at a position", () => {
     el.metadata(600);
     expect(el.currentTime).toBe(42);
     expect(session.started).toBe(true);
-    expect(session.phase).toBe("ready");
+    expect(session.state.phase).toBe("ready");
     expect(el.calls).toEqual(["load /api/copies/7/file", "play"]);
     await flush();
     expect(el.paused).toBe(false);
@@ -43,7 +45,7 @@ describe("attaching a Copy at a position", () => {
     a.el.metadata(100);
     expect(a.el.currentTime).toBe(3);
     expect(a.el.calls).not.toContain("play");
-    expect(a.session.phase).toBe("ready");
+    expect(a.session.state.phase).toBe("ready");
 
     const b = rig();
     b.session.attach({ copyId: 1, at: 500, play: false, src: "/a" });
@@ -55,7 +57,7 @@ describe("attaching a Copy at a position", () => {
     const order: string[] = [];
     const { el, session } = rig(TV_SETTINGS, {
       prime: (p) => order.push(`prime ${p.at} t=${el.currentTime}`),
-      started: (p) => order.push(`started ${p.at} ${session.phase} plays=${el.calls.includes("play")} announce=${p.announce}`),
+      started: (p) => order.push(`started ${p.at} ${session.state.phase} plays=${el.calls.includes("play")} announce=${p.announce}`),
       playRefused: () => order.push("refused"),
     });
     el.refusePlay = true;
@@ -95,12 +97,12 @@ describe("attaching a Copy at a position", () => {
     expect(session.started).toBe(true);
   });
 
-  test("without a source the element is left alone until load gives one (a Live stream asked for first)", () => {
+  test("without a source the element is left alone until the same load is attached again with one (a Live stream asked for first)", () => {
     const { el, session } = rig();
     const token = session.attach({ copyId: 2, at: 0, play: true })!;
     expect(el.calls).toEqual([]);
-    expect(session.phase).toBe("loading");
-    session.load(token, { src: "/live/2/720p.m3u8", keyframes: [0, 6, 12] });
+    expect(session.state.phase).toBe("loading");
+    session.attach({ copyId: 2, at: 0, play: true, src: "/live/2/720p.m3u8", keyframes: [0, 6, 12] }, token);
     expect(el.src).toBe("/live/2/720p.m3u8");
     expect(session.keyframes).toEqual([0, 6, 12]);
   });
@@ -108,7 +110,7 @@ describe("attaching a Copy at a position", () => {
   test("no element: nothing attaches", () => {
     const session = new PlaybackSession({ server: new MemoryServer(), settings: TV_SETTINGS });
     expect(session.attach({ copyId: 1, at: 0, play: true, src: "/a" })).toBeNull();
-    expect(session.copyId).toBeNull();
+    expect(session.state.copyId).toBeNull();
   });
 
   test("subscribers get one snapshot per change; unsubscribe stops them", () => {
@@ -125,60 +127,56 @@ describe("attaching a Copy at a position", () => {
 });
 
 describe("the load token", () => {
-  test("begin bumps it and shows loading; attach without a token begins a new load", () => {
-    const { session } = rig();
-    const t1 = session.begin(1);
-    expect(session.isCurrent(t1)).toBe(true);
+  /** A session that records each load's token, as the Player's `load` hook gets it. */
+  function opened(settings: PlaybackSettings = TV_SETTINGS) {
+    const r = rig(settings, undefined);
+    const tokens: number[] = [];
+    r.session.hooks = { load: (l) => void tokens.push(l.token) };
+    return { ...r, tokens };
+  }
+
+  test("a load shows loading and names its Copy; attach without a token begins a new one and the old goes stale", async () => {
+    const { session, tokens } = opened();
+    await session.openCopy(1, 0, true);
     expect(session.state).toMatchObject({ phase: "loading", copyId: 1, shownId: 1 });
     const t2 = session.attach({ copyId: 2, at: 0, play: true, src: "/b" })!;
-    expect(t2).toBe(t1 + 1);
-    expect(session.isCurrent(t1)).toBe(false);
+    expect(t2).toBe(tokens[0]! + 1);
+    expect(session.attach({ copyId: 1, at: 0, play: true, src: "/a" }, tokens[0])).toBeNull(); // stale
   });
 
-  test("attach under the token from begin keeps the phase (a finished preparing stays up until the metadata)", () => {
-    const { el, session } = rig(WEB_SETTINGS);
-    const token = session.begin(5);
+  test("attach under the token of the load keeps the phase (a finished preparing stays up until the metadata)", async () => {
+    const { el, session, tokens } = opened(WEB_SETTINGS);
+    await session.openCopy(5, 3, true);
     session.show("preparing");
-    expect(session.attach({ copyId: 5, at: 3, play: true, src: "/c" }, token)).toBe(token);
-    expect(session.phase).toBe("preparing");
+    expect(session.attach({ copyId: 5, at: 3, play: true, src: "/c" }, tokens[0])).toBe(tokens[0]!);
+    expect(session.state.phase).toBe("preparing");
     el.metadata();
-    expect(session.phase).toBe("ready");
+    expect(session.state.phase).toBe("ready");
   });
 
-  test("a stale token attaches nothing and loads nothing", () => {
-    const { el, session } = rig();
-    const old = session.begin(1);
-    session.begin(2);
-    expect(session.attach({ copyId: 1, at: 0, play: true, src: "/old" }, old)).toBeNull();
-    session.load(old, { src: "/old", keyframes: [1, 2] });
+  test("a stale token attaches nothing and loads nothing", async () => {
+    const { el, session, tokens } = opened();
+    await session.openCopy(1, 0, true);
+    await session.openCopy(2, 0, true);
+    expect(session.attach({ copyId: 1, at: 0, play: true, src: "/old", keyframes: [1, 2] }, tokens[0])).toBeNull();
     expect(el.calls).toEqual([]);
     expect(session.keyframes).toBeNull();
-    expect(session.copyId).toBe(2);
+    expect(session.state.copyId).toBe(2);
   });
 
-  test("stop: pending work is stale, Resume may not be written; TV lets go of the Copy id, web keeps it", () => {
-    for (const [settings, kept] of [[TV_SETTINGS, null], [WEB_SETTINGS, 9]] as const) {
-      const { el, session } = rig(settings);
+  test("losing the last Copy: pending work is stale, Resume may not be written; TV lets go of the Copy id, web keeps it", () => {
+    for (const [settings, rules, kept] of [[TV_SETTINGS, tvCopyRules, null], [WEB_SETTINGS, webCopyRules, 9]] as const) {
+      const el = new FakeVideo();
+      const session = new PlaybackSession({ element: el, server: new MemoryServer(), clock: new ManualClock(), settings, copies: rules });
       const token = session.attach({ copyId: 9, at: 0, play: false, src: "/a" })!;
       el.metadata();
-      session.stop();
-      expect(session.isCurrent(token)).toBe(false);
+      session.copiesChanged(videoOf([copyOf(9, { available: false })])); // Root unmounted: none left
+      expect(session.attach({ copyId: 9, at: 0, play: false, src: "/a" }, token)).toBeNull(); // stale
       expect(session.started).toBe(false);
-      expect(session.copyId).toBe(kept);
+      expect(session.state.copyId).toBe(kept);
       expect(session.state.shownId).toBe(9); // the picker still marks it
-      expect(session.phase).toBe("ready"); // the Player shows what comes next
-      session.show("unavailable");
-      expect(session.phase).toBe("unavailable");
+      expect(session.state.phase).toBe("unavailable");
     }
-  });
-
-  test("release lets go of the Copy id only (TV: a busy Live stream)", () => {
-    const { session } = rig();
-    const token = session.attach({ copyId: 3, at: 0, play: true })!;
-    session.release();
-    session.show("busy");
-    expect(session.state).toMatchObject({ phase: "busy", copyId: null, shownId: 3 });
-    expect(session.isCurrent(token)).toBe(true);
   });
 
   test("close: the element's events no longer count and nobody is told", () => {
@@ -192,7 +190,7 @@ describe("the load token", () => {
     expect(el.calls).not.toContain("play");
     session.show("failed");
     expect(seen.length).toBe(n);
-    expect(session.copyId).toBe(1); // the Resume write on leaving still names it
+    expect(session.state.copyId).toBe(1); // the Resume write on leaving still names it
   });
 
   test("a replaced element's metadata does not count; the new one's does", () => {
@@ -216,7 +214,7 @@ describe("the load token", () => {
     el.playing();
     el.ended();
     expect(seen.length).toBe(n);
-    expect(session.phase).toBe("ready");
+    expect(session.state.phase).toBe("ready");
     expect(el.listenerCount("error")).toBe(1);
     session.close();
     expect(el.listenerCount("error")).toBe(0);

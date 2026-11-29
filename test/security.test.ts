@@ -63,6 +63,9 @@ describe("Library Server helpers (pure)", () => {
     expect(tvRequestError(r({ host: "127.0.0.1:4401", origin: "http://127.0.0.1:4401" }))).toBeNull(); // the desktop page at /
     expect(tvRequestError(r({ host: "192.168.1.5:4401", origin: EVIL }))).toBe("Origin is not the TV app");
     expect(tvRequestError(r({ host: "rebind.evil.example:4401" }))).toBe("Host is not an address of this machine");
+    expect(tvRequestError(r({ host: "mac-mini:4401" }))).toBeNull(); // a short MagicDNS name
+    expect(tvRequestError(r({ host: "mac-mini.tail1234.ts.net:4401" }))).toBeNull();
+    expect(tvRequestError(r({ host: "mac-mini.evil.example:4401" }))).toBe("Host is not an address of this machine");
   });
   test("stripPaths drops every `path`, deep, and nothing else", () => {
     expect(stripPaths([{ id: 1, copies: [{ id: 2, url: "/copy/2", path: "/Users/me/x.mp4" }] }])).toEqual([{ id: 1, copies: [{ id: 2, url: "/copy/2" }] }]);

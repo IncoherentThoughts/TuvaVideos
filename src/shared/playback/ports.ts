@@ -176,28 +176,17 @@ export interface HomeSettings {
   checkMs: number
 }
 
-/** How the two Players differ over a Live stream (docs/playback-architecture.md § Settings known so far). Drift, kept. */
+/** How the two Players differ over a Live stream (docs/playback-architecture.md § Settings known so far): only the server's name. */
 export interface LiveSettings {
-  /**
-   * A Live stream's playlist is asked for before the element gets it, so a busy server is said, not a broken Copy (TV).
-   * Web asks only at the quality pick; at a load it goes straight to the element, and a failure is found there.
-   */
-  probeOnLoad: boolean
-  /**
-   * A Live stream that fails (the element's `error`, hls.js giving up) is said and the Copy plays on at Original from the
-   * same place (web). TV: it is an ordinary media error and goes through the retry policy.
-   */
-  fallsBackToOriginal: boolean
-  /** How long a busy or stopped Live stream's message shows: web 5 s, TV 4 s. */
-  busyMs: number
-  /** Who a busy answer names as the server: web "This Mac" or "The Home Server" (negative id), TV "The server". */
+  /** Who a busy answer names as the server: web "This Mac" or "The Home Server" (negative id); TV the server's name if it knows it, else "The server". */
   serverName(copyId: number): string
-  /** A quality pick before the Copy has started (no metadata yet) plays: TV always; web as the pending load would. */
-  pickPlaysBeforeStart: boolean
 }
 
-const WEB_LIVE: LiveSettings = { probeOnLoad: false, fallsBackToOriginal: true, busyMs: 5000, serverName: (id) => (id < 0 ? "The Home Server" : "This Mac"), pickPlaysBeforeStart: false }
-const TV_LIVE: LiveSettings = { probeOnLoad: true, fallsBackToOriginal: false, busyMs: 4000, serverName: () => "The server", pickPlaysBeforeStart: true }
+/** How long a busy or stopped Live stream's message shows, on both Players. */
+export const LIVE_MESSAGE_MS = 5000
+
+const WEB_LIVE: LiveSettings = { serverName: (id) => (id < 0 ? "The Home Server" : "This Mac") }
+const TV_LIVE: LiveSettings = { serverName: () => "The server" }
 
 export const WEB_SETTINGS: PlaybackSettings = { releaseCopyOnStop: false, resumeNamesHomeCopy: false, prepareFallbacks: true, live: WEB_LIVE, home: { checkMs: 30_000 } }
 export const TV_SETTINGS: PlaybackSettings = { releaseCopyOnStop: true, resumeNamesHomeCopy: true, prepareFallbacks: false, live: TV_LIVE }

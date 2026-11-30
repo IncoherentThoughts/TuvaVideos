@@ -18,9 +18,6 @@ export const tvPlaybackServer: PlaybackServer = {
     fetch(url(copyRoutes({ id: copyId }).file), { method: "HEAD" })
       .then((r) => r.status)
       .catch(() => null),
-  // a Live stream's playlist asked for first, so a busy server is said, not a broken Copy: only busy is told apart
-  live: async (copyId, q) => {
-    const holders = await api.liveBusy(liveUrl(copyId, q))
-    return holders ? { status: "busy", holders } : { status: "ok" }
-  },
+  // a Live stream's playlist asked for first (at a load and at a pick): made, busy, or refused with the server's reason
+  live: (copyId, q) => api.liveAnswer(liveUrl(copyId, q)),
 }

@@ -15,7 +15,7 @@ import type { ChapterDto, CopyDto, SongDto, VideoDto } from "../shared/types"
 import { AudioEngine } from "../web/audioEngine"
 import { artistSlot } from "../web/ui"
 import { AudioChain, audioTag, type AudioMode } from "./audioChain"
-import { REMUX_MESSAGE, failedMessage, pickPlayable } from "./copies"
+import { REMUX_MESSAGE, failedMessage } from "./copies"
 import { qualityLabel, qualityOptions, type LiveQuality } from "../shared/liveQuality"
 import { copyRows } from "./copyList"
 import { api, url, writes } from "./data"
@@ -26,7 +26,7 @@ import { tvCopyRules } from "./playbackCopies"
 import { tvLiveElement } from "./playbackLive"
 import { tvPlaybackServer } from "./playbackServer"
 import { PlaybackSession, initialPlaybackState, type PlaybackState } from "../shared/playback/session"
-import { TV_SETTINGS } from "../shared/playback/ports"
+import { rememberServerName, tvSettings } from "./serverName"
 import { holdScreenSaver } from "./screenSaver"
 import { OSD_FADE_MS, chapterLine, nextUp, osdVisible, pct } from "./osd"
 import { LyricsColumn, PlList, type ListRow, type LyricsCtl } from "./PlayerParts"
@@ -86,7 +86,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // the Playback session (src/shared/playback): the load token, attaching a Copy, the Keyframe index; rendered from its state
   const [ps, setPs] = useState<PlaybackState>(initialPlaybackState)
   const [session] = useState(() => {
-    const s = new PlaybackSession({ server: tvPlaybackServer, settings: TV_SETTINGS, copies: tvCopyRules, live: tvLiveElement })
+    const s = new PlaybackSession({ server: tvPlaybackServer, settings: tvSettings, copies: tvCopyRules, live: tvLiveElement })
     s.subscribe(setPs)
     return s
   })
@@ -570,6 +570,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   useEffect(() => {
     const r = R.current
     r.alive = true
+    void rememberServerName() // for "… is busy streaming to …" (#282)
     let cancelled = false
     void (async () => {
       // the shared Resume position may have moved since the library loaded (the browser): ask once
@@ -640,14 +641,8 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   // the Video moved under the Player (poll, error refresh): a lost Copy fails over; a Copy back after "unavailable" plays again
   useEffect(() => {
     if (!video) return
-    const play = !paused || session.pending.play
-    if (phase === "busy") {
-      // a busy server (a Live stream, #269), asked again on each poll; said nothing
-      const b = pickPlayable(video.copies, session.failed)
-      if (b && R.current.alive) void session.openCopy(b.copy.id, session.state.hold, play)
-      return
-    }
-    session.copiesChanged(video, play)
+    // a busy server (a Live stream) is asked again once per library poll: the session knows which Video is new (#282)
+    session.copiesChanged(video, !paused || session.pending.play)
   }, [video, phase])
 
   // the Song under the playhead: the Chapter's, else the Video's

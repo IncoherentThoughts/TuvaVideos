@@ -71,13 +71,15 @@ describe("a Copy that needs a Live stream", () => {
     expect(r.server.asked).toEqual([1]);
   });
 
-  test("web goes straight to the element: no ask at the load", async () => {
-    const r = rig(WEB_SETTINGS);
-    await playing(r, one);
-    await r.session.pickQuality("720");
-    await flush();
-    expect(r.server.liveAsks).toEqual(["1@720"]); // the pick's ask only
-    expect(r.live.calls.at(-1)).toBe("start 1@720 from 42");
+  test("both Players ask the server for the stream at the load, as well as at the pick (#282)", async () => {
+    for (const settings of [WEB_SETTINGS, TV_SETTINGS]) {
+      const r = rig(settings);
+      await playing(r, one);
+      await r.session.pickQuality("720");
+      await flush();
+      expect(r.server.liveAsks).toEqual(["1@720", "1@720"]); // the pick's ask, then the load's
+      expect(r.live.calls.at(-1)).toBe("start 1@720 from 42");
+    }
   });
 
   test("TV: a server too busy for a Copy that needs the stream says so and waits, no Copy playing", async () => {
@@ -193,26 +195,67 @@ describe("picking a quality", () => {
     expect(t.said.at(-1)).toBe("The server is busy streaming to Living Room TV (Song)");
   });
 
-  test("a refused stream is said with the server's reason (web) and the play goes on", async () => {
-    const r = rig();
-    await playing(r, one);
-    r.server.setLive(1, { status: "refused", reason: "ffmpeg missing" });
-    await r.session.pickQuality("720");
-    expect(r.said.at(-1)).toBe("720p is not available: ffmpeg missing");
-    expect(r.session.state.quality).toBe("orig");
+  test("a refused stream is said with the server's reason, on both Players, and the play goes on (#282)", async () => {
+    for (const settings of [WEB_SETTINGS, TV_SETTINGS]) {
+      const r = rig(settings);
+      await playing(r, one);
+      r.server.setLive(1, { status: "refused", reason: "ffmpeg missing" });
+      await r.session.pickQuality("720");
+      expect(r.said.at(-1)).toBe("720p is not available: ffmpeg missing");
+      expect(r.session.state.quality).toBe("orig");
+      expect(r.el.src).toBe("/f/1");
+    }
   });
 
-  test("TV: a pick answered busy at the load plays the Copy as it is, said, at the same place", async () => {
-    const r = rig(TV_SETTINGS);
-    await playing(r, one);
-    r.server.setLive(1, { status: "ok" }, { status: "busy", holders }); // the pick's ask passes, the load's does not
-    await r.session.pickQuality("720");
-    await flush();
-    expect(r.said).toContain("The server is busy streaming to Living Room TV (Song): back to Original");
-    expect(r.session.state.quality).toBe("orig");
-    expect(r.el.src).toBe("/f/1");
-    expect(r.session.pending.at).toBe(42);
-    expect(r.session.state.phase).toBe("loading");
+  test("a pick answered busy at the load plays the Copy as it is, said, at the same place, on both Players (#282)", async () => {
+    for (const [settings, name] of [[WEB_SETTINGS, "This Mac"], [TV_SETTINGS, "The server"]] as const) {
+      const r = rig(settings);
+      await playing(r, one);
+      r.server.setLive(1, { status: "ok" }, { status: "busy", holders }); // the pick's ask passes, the load's does not
+      await r.session.pickQuality("720");
+      await flush();
+      expect(r.said).toContain(`${name} is busy streaming to Living Room TV (Song): back to Original`);
+      expect(r.session.state.quality).toBe("orig");
+      expect(r.el.src).toBe("/f/1");
+      expect(r.session.pending.at).toBe(42);
+      expect(r.session.state.phase).toBe("loading");
+    }
+  });
+
+  test("busy is said for 5 s on both Players, and with the server's name when the Player knows it (#282)", async () => {
+    const times: Record<string, number | undefined> = {};
+    for (const [label, settings] of [["web", WEB_SETTINGS], ["tv", TV_SETTINGS]] as const) {
+      const r = rig(settings);
+      const ms: (number | undefined)[] = [];
+      r.session.say = (_t, m) => ms.push(m);
+      await playing(r, one);
+      r.server.setLive(1, { status: "busy", holders });
+      await r.session.pickQuality("720");
+      times[label] = ms.at(-1);
+    }
+    expect(times).toEqual({ web: 5000, tv: 5000 });
+    const named = rig({ ...TV_SETTINGS, live: { serverName: () => "Basement Mac" } });
+    await playing(named, one);
+    named.server.setLive(1, { status: "busy", holders });
+    await named.session.pickQuality("720");
+    expect(named.said.at(-1)).toBe("Basement Mac is busy streaming to Living Room TV (Song)");
+  });
+
+  test("a pick before the metadata follows the pending load: paused stays paused, playing plays, on both Players (#282)", async () => {
+    for (const settings of [WEB_SETTINGS, TV_SETTINGS]) {
+      const paused = rig(settings);
+      paused.session.open(one, () => ({ at: 20 }), false);
+      await flush(); // no metadata yet
+      await paused.session.pickQuality("480");
+      await flush();
+      expect(paused.session.pending).toEqual({ at: 20, play: false, announce: false });
+      const going = rig(settings);
+      going.session.open(one, () => ({ at: 20 }), true);
+      await flush();
+      await going.session.pickQuality("480");
+      await flush();
+      expect(going.session.pending.play).toBe(true);
+    }
   });
 
   test("a browser that plays no Live stream says so and plays Original", async () => {
@@ -282,21 +325,65 @@ describe("a Live stream failing mid-play", () => {
     expect(r.said.some((t) => t.includes("stopped"))).toBe(false);
   });
 
-  test("TV: an ordinary media error, retried by the retry policy; the pick stays", async () => {
+  test("TV: falls back to Original at the same position, said, as the desktop does (#282)", async () => {
     const r = rig(TV_SETTINGS);
-    await playing(r, one, 42);
+    await onStream(r);
+    r.el.fail(NETWORK);
+    await flush();
+    expect(r.said.at(-1)).toBe("The 720p Live stream stopped: back to Original");
+    expect(r.session.state.quality).toBe("orig");
+    expect(r.el.src).toBe("/f/1");
+    expect(r.session.pending).toEqual({ at: 123, play: true, announce: false });
+    expect(r.server.videoAsks).toEqual([]); // not the retry policy
+  });
+
+  test("TV: a Copy that needs the stream keeps the retry policy; the pick stays (#282)", async () => {
+    const r = rig(TV_SETTINGS);
+    const v = videoOf([copyOf(1, TV_LIVE_COPY)]);
+    await playing(r, v, 42);
     await r.session.pickQuality("720");
     await flush();
     r.el.metadata(600);
     await flush();
     r.el.paused = false;
     r.el.currentTime = 80;
-    r.server.videoAnswer = one;
+    r.server.videoAnswer = v;
     r.el.fail(NETWORK);
     await r.clock.advance(1500);
     expect(r.session.state.quality).toBe("720");
     expect(r.live.calls.at(-1)).toBe("start 1@720 from 80");
     expect(r.said.some((t) => t.includes("stopped"))).toBe(false);
+  });
+});
+
+describe("a busy server asked again (#282)", () => {
+  test("once per library poll, not on entering busy and not at every render", async () => {
+    const r = rig(TV_SETTINGS);
+    const v = videoOf([copyOf(1, TV_LIVE_COPY)]);
+    r.server.setLive(1, { status: "busy", holders });
+    r.session.open(v, () => ({ at: 30 }), false);
+    await flush();
+    expect(r.session.state.phase).toBe("busy");
+    expect(r.server.liveAsks).toEqual(["1@orig"]);
+    // the Player's effect re-runs on entering busy with the same Video: no ask
+    r.session.copiesChanged(v, false);
+    await flush();
+    expect(r.server.liveAsks).toEqual(["1@orig"]);
+    // a library poll brings a new Video: one ask, still busy; the effect re-running for the phase asks nothing more
+    const polled = videoOf([copyOf(1, TV_LIVE_COPY)]);
+    r.session.copiesChanged(polled, false);
+    await flush();
+    expect(r.server.liveAsks).toEqual(["1@orig", "1@orig"]);
+    expect(r.session.state.phase).toBe("busy");
+    r.session.copiesChanged(polled, false);
+    await flush();
+    expect(r.server.liveAsks.length).toBe(2);
+    // the next poll, the server free: it plays from the kept place
+    r.server.setLive(1, { status: "ok" });
+    r.session.copiesChanged(videoOf([copyOf(1, TV_LIVE_COPY)]), false);
+    await flush();
+    expect(r.live.calls.at(-1)).toBe("start 1@orig from 30");
+    expect(r.session.state.busy).toBeNull();
   });
 });
 

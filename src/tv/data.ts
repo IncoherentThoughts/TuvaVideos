@@ -1,6 +1,8 @@
 // The TV UI's way to the Library Server: every fetch and media URL goes through `base` (docs/tv-spec.md 4.1). In the
 // shell `window.tuvaTv.base` names the Mac; standalone in a desktop browser it is the page origin.
 import type { AudioState } from "../shared/audio"
+import { readBusy } from "../shared/liveQuality"
+import type { LiveAnswer } from "../shared/playback/ports"
 import type { ArtistDto, ChapterDto, FavoriteItem, KeyframeStatusDto, SearchResponse, SongDto, SongListDto, VideoDto } from "../shared/types"
 
 export interface TuvaTvShell {
@@ -83,17 +85,20 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await r.json()) as T
 }
 
-/** The 503 `busy` holders when the server cannot start this Live stream, else null (home-server-spec 7.2). */
-async function liveBusy(path: string): Promise<{ device: string; title: string }[] | null> {
+/** A Live stream's playlist asked for: made, busy (503, who holds the streams), or refused with the server's reason (home-server-spec 7.2). */
+async function liveAnswer(path: string): Promise<LiveAnswer> {
   const r = await fetch(url(path)).catch(() => null)
-  if (r?.status !== 503) return null
-  const b = (await r.json().catch(() => null)) as { error?: string; streams?: { device: string; title: string }[] } | null
-  return b?.error === "busy" ? (b.streams ?? []) : null
+  const body = r && !r.ok ? await r.json().catch(() => null) : null
+  void (r?.ok ? r.body?.cancel() : null)
+  const holders = r ? readBusy(r.status, body) : null
+  if (holders) return { status: "busy", holders }
+  if (!r?.ok) return { status: "refused", reason: (body as { error?: string } | null)?.error ?? "no answer" }
+  return { status: "ok" }
 }
 
 export const api = {
-  liveBusy,
-  health: () => get<{ drive?: "mounted" | "unmounted" }>("/api/health"),
+  liveAnswer,
+  health: () => get<{ drive?: "mounted" | "unmounted"; name?: string }>("/api/health"),
   videos: () => get<VideoDto[]>("/api/videos"),
   artists: () => get<ArtistDto[]>("/api/artists"),
   songs: () => get<SongListDto[]>("/api/songs"),

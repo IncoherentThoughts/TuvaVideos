@@ -11,7 +11,7 @@ type Listener = (e: Event) => void;
 export class FakeVideo implements VideoPort {
   src = "";
   currentTime = 0;
-  paused = true;
+  private isPaused = true;
   error: { code: number } | null = null;
   readyState = 0;
   duration = NaN;
@@ -21,6 +21,15 @@ export class FakeVideo implements VideoPort {
   readonly calls: string[] = [];
   private readonly on = new Map<string, Set<Listener>>();
 
+  /** As a real element: a change fires "play" or "pause" (setting it stands for the user's play/pause). */
+  get paused(): boolean {
+    return this.isPaused;
+  }
+  set paused(p: boolean) {
+    if (p === this.isPaused) return;
+    this.isPaused = p;
+    this.emit(p ? "pause" : "play");
+  }
   play(): Promise<void> {
     this.calls.push("play");
     if (this.refusePlay) return Promise.reject(new Error("NotAllowedError"));
@@ -74,6 +83,11 @@ export class FakeVideo implements VideoPort {
     this.error = { code };
     this.emit("error");
   }
+  /** A fatal error as Chrome gives it: the element is marked paused first, with no "pause" event, then "error" (#281). */
+  crash(code: number) {
+    this.isPaused = true;
+    this.fail(code);
+  }
   ended() {
     this.paused = true;
     this.emit("ended");
@@ -86,7 +100,7 @@ export class MemoryServer implements PlaybackServer {
   /** Every Resume write, in order; `leaving` is what the page-leave beacon / keepalive would carry. */
   readonly resumes: (ResumeWrite & { leaving: boolean })[] = [];
   private readonly answers = new Map<number, (KeyframeStatusDto | "throw")[]>();
-  /** TV probe: the Video `video()` answers with; `down`: the server does not answer. Every ask is recorded. */
+  /** TV probe: the Video `video()` answers with; `down`: the server does not answer (the file probe gets null too). Every ask is recorded. */
   videoAnswer: VideoDto | null = null;
   down = false;
   readonly videoAsks: string[] = [];
@@ -146,7 +160,7 @@ export class MemoryServer implements PlaybackServer {
     this.fileAsks.push(copyId);
     const list = this.statuses.get(copyId) ?? [200];
     const a = list.length > 1 ? list.shift()! : list[0]!;
-    return this.slow(() => Promise.resolve(a));
+    return this.slow(() => Promise.resolve(this.down ? null : a));
   }
   copyInfo(copyId: number): Promise<CopyDto | null> {
     return Promise.resolve(this.infos.get(copyId) ?? null);

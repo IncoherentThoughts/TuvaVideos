@@ -140,6 +140,29 @@ describe("the Home Server drops mid-play", () => {
     expect(r.session.state.homeName).toBeNull();
   });
 
+  test("an outage of this machine's server on a Home Server Copy: the hold wins over the outage backoff (#281)", async () => {
+    const r = rig();
+    await playing(r, homeOnly(), -10, 77);
+    r.server.down = true;
+    r.server.homeReach = "throw";
+    r.el.crash(NETWORK);
+    await flush();
+    expect(r.session.state).toMatchObject({ phase: "homedown", reconnecting: false, hold: 77, copyId: -10 });
+    expect(r.server.fileAsks).toEqual([]); // the retry policy is not asked
+    await r.clock.advance(60_000);
+    expect(loads(r.el)).toEqual(["load /f/-10", "load "]); // emptied, never loaded again by a retry
+  });
+
+  test("a Home Server drop as Chrome gives it (paused first): this Mac's Copy takes over playing (#281)", async () => {
+    const r = rig();
+    await playing(r, both(), -10, 88);
+    r.server.homeReach = { connected: false, server: "Mac mini" };
+    r.el.crash(NETWORK);
+    await flush();
+    r.el.metadata(600);
+    expect(r.el.paused).toBe(false);
+  });
+
   test("a Copy switch while the Home Server is being asked: the answer is dropped", async () => {
     const r = rig();
     await playing(r, both(), -10, 77);

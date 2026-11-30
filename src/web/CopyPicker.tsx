@@ -3,9 +3,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { bestCopy } from "../shared/copies";
 import type { CopyDto } from "../shared/types";
+import { copyLabel } from "../shared/playback/copyMessages";
 import { DriveIcon, HomeMark, LaptopIcon, resolutionLabel, ChevronDownIcon } from "./ui";
-
-export const copyLabel = (c: Pick<CopyDto, "container" | "height">) => [c.container, resolutionLabel(c.height)].filter(Boolean).join(" · ") || "Copy";
 
 const fmtSize = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
 

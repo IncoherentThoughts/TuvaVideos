@@ -818,6 +818,11 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
           </div>
         )}
         {(buffering || phase === "loading") && <div class="spin" aria-label="Loading" />}
+        {ps.reconnecting && phase === "loading" && (
+          <div class="reconnect mono" role="status">
+            Lost the Library Server · retrying…
+          </div>
+        )}
         {phase === "preparing" && (
           <div class="overlay" role="status">
             <div class="card">

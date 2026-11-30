@@ -13,11 +13,8 @@ export function fmtDuration(s: number | null | undefined): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
 }
 
-export function resolutionLabel(height: number | null | undefined): string {
-  if (!height) return "";
-  if (height >= 2000) return "4K";
-  return `${height}p`;
-}
+/** `1080p`, `4K`: shared with the Playback session's Copy messages (#281). */
+export { resolutionLabel } from "../shared/playback/copyMessages";
 
 /** Quality of a frame size, by its short side (a 1080x1920 portrait Video is 1080p, as YouTube labels it); `tier` picks the tag colour. */
 export function quality(width: number | null | undefined, height: number | null | undefined): { label: string; tier: "uhd" | "fhd" | "hd" | "sd" | "low" } | null {

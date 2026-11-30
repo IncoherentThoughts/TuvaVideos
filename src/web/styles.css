@@ -319,6 +319,7 @@ select.chip { appearance: none; -webkit-appearance: none; background: var(--bg2)
 .scrub .mono { font-size: 15px; color: var(--on-video); background: var(--on-video-bg); padding: 2px 8px; border-radius: var(--r-sm); }
 .spin { position: absolute; left: 50%; top: 50%; width: 32px; height: 32px; margin: -16px 0 0 -16px; border: 3px solid color-mix(in srgb, var(--on-video) 25%, transparent); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; z-index: 2; pointer-events: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.reconnect { position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%); z-index: 2; pointer-events: none; font-size: 13px; color: var(--on-video); background: var(--on-video-bg); padding: 2px 8px; border-radius: var(--r-sm); white-space: nowrap; }
 .overlay { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: color-mix(in srgb, var(--well) 80%, transparent); }
 .overlay .card { max-width: 440px; padding: 24px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .overlay h3 { font-size: var(--fs-lg); }

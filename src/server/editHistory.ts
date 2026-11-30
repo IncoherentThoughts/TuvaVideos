@@ -3,7 +3,7 @@
 // this machine's (`shelved_edit`, §2.3): listed, and cleared one, one Video's, or all at once.
 import type { Db } from "./db";
 import { clearShelved, listShelved, markShelvedSeen, unseenShelvedVideos } from "./localCopy/meta";
-import { decodeValue, showValue, type EditsPage, type HistoryEntry, type ShelvedItem } from "../shared/editHistory";
+import { decodeValue, showValue, describe, uuidsIn, type EditsPage, type HistoryEntry, type ShelvedItem } from "../shared/editHistory";
 import { diffRow, type DiffNow } from "../shared/shelvedDiff";
 import { localNames } from "./reconcile";
 
@@ -41,11 +41,26 @@ function rejectionOf(db: Db, r: HistoryDbRow, oldValue: unknown): string | null 
   return null;
 }
 
+/** Names for the ids a row mentions (`artist_all` holds Shared and Proposed Artists alike); ids with none are left out. */
+function artistNamesOf(db: Db, ...parts: unknown[]): Record<string, string> {
+  const names: Record<string, string> = {};
+  const ids = new Set<string>();
+  for (const p of parts) uuidsIn(p, ids);
+  for (const id of ids) {
+    const n = (db.query("SELECT name FROM artist_all WHERE lower(id) = ?").get(id) as { name: string } | null)?.name;
+    if (n) names[id] = n;
+  }
+  return names;
+}
+
 function entry(db: Db, r: HistoryDbRow): HistoryEntry {
   const oldValue = decodeValue(r.old_value);
+  const newValue = decodeValue(r.new_value);
+  const description = r.description ?? r.event_type;
+  const artistNames = artistNamesOf(db, oldValue, newValue, description);
   return {
     id: r.id, videoId: r.video_id, videoTitle: r.video_title, targetType: r.target_type, targetId: r.target_id, editorId: r.editor_id,
-    eventType: r.event_type, fieldName: r.field_name, oldValue, newValue: decodeValue(r.new_value), description: r.description ?? r.event_type,
+    eventType: r.event_type, fieldName: r.field_name, oldValue, newValue, description: describe(description, artistNames), artistNames,
     reverses: r.reverses, reversedBy: r.reversed_by, rejectionId: rejectionOf(db, r, oldValue), createdAt: r.created_at,
   };
 }

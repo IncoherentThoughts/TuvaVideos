@@ -17,6 +17,8 @@ export interface HistoryEntry {
   oldValue: unknown;
   newValue: unknown;
   description: string;
+  /** Names of the Artists whose ids the values mention (the companion's lookup); an id missing here is unknown. */
+  artistNames?: Record<string, string>;
   /** The row this one undoes (§4.7). */
   reverses: string | null;
   /** The newest row that undoes this one, if any. */
@@ -73,13 +75,47 @@ export const EVENT_FILTERS: { value: string; label: string }[] = [
   { value: "exposure.", label: "Exposure" },
 ];
 
-/** A stored value as a short string for the list. */
-export function showValue(v: unknown): string {
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+export const UNKNOWN_ARTIST = "(unknown Artist)";
+
+/** Every id-shaped string in a value or text (what the companion looks names up for). */
+export function uuidsIn(v: unknown, out = new Set<string>()): Set<string> {
+  if (typeof v === "string") for (const m of v.match(UUID) ?? []) out.add(m.toLowerCase());
+  else if (Array.isArray(v)) for (const x of v) uuidsIn(x, out);
+  else if (v && typeof v === "object") for (const x of Object.values(v)) uuidsIn(x, out);
+  return out;
+}
+
+/** Text with every id in it as its Artist's name, or "(unknown Artist)": never a UUID. */
+export const withoutIds = (text: string, names?: Record<string, string>): string => text.replace(UUID, (m) => names?.[m.toLowerCase()] ?? UNKNOWN_ARTIST);
+
+/** A stored value as a short string for the list. `names` resolves Artist ids; an id with no name reads "(unknown Artist)". */
+export function showValue(v: unknown, names?: Record<string, string>): string {
   if (v == null || v === "") return "—";
-  if (typeof v === "string") return v;
-  if (Array.isArray(v)) return v.map((x) => (x && typeof x === "object" && "name" in x ? String((x as { name: unknown }).name) : showValue(x))).join(", ") || "—";
-  if (typeof v === "object" && v && "title" in v) return String((v as { title: unknown }).title) || "untitled";
-  return JSON.stringify(v);
+  if (typeof v === "string") return withoutIds(v, names);
+  if (Array.isArray(v)) return v.map((x) => showValue(x, names)).join(", ") || "—";
+  const o = v as { name?: unknown; id?: unknown; title?: unknown };
+  if (typeof v === "object") {
+    if (o.name != null && o.name !== "") return withoutIds(String(o.name), names);
+    if ("title" in o) return String(o.title) || "untitled";
+    if (typeof o.id === "string") return withoutIds(o.id, names);
+  }
+  return withoutIds(JSON.stringify(v), names);
+}
+
+/** A description as the list shows it: ids as names, and a "x → x" that changes nothing as just "x". */
+export const describe = (text: string, names?: Record<string, string>): string =>
+  withoutIds(text, names).replace(/([^\s→][^→]*?)\s*→\s*(?=\1(?:[\s,;.)]|$))\1/g, "$1");
+
+/** What an entry's change line says, or null when there is nothing to say (ids, an unchanged value, a description that already says it). */
+export function changeText(e: HistoryEntry): string | null {
+  if (!e.fieldName || (e.oldValue == null && e.newValue == null) || e.description.includes("→")) return null;
+  if (e.fieldName === "song_id" || e.fieldName === "version_id" || e.fieldName === "artist_id") return null; // ids say nothing
+  const before = showValue(e.oldValue, e.artistNames), after = showValue(e.newValue, e.artistNames);
+  if (before === after) return null; // nothing changed: no "x → x"
+  if (before === "—") return after; // set from nothing: just the new value, not "— → x"
+  if (after === "—") return `cleared (was ${before})`;
+  return `${before} → ${after}`;
 }
 
 /** A history value as SQLite holds it (strings raw, numbers as numbers, objects and arrays as JSON text) decoded. */

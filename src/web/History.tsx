@@ -3,7 +3,7 @@
 // copy back and Clear. Undo buttons for Video Editors only; everything reads the Local copy through the companion.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DiffRowView, ShelvedExplainer } from "./ShelvedDiff";
-import { EVENT_FILTERS, editorLabel, groupWrites, hasUnseenShelved, showValue, type EditsPage, type HistoryEntry, type ShelvedItem, type WriteGroup } from "../shared/editHistory";
+import { EVENT_FILTERS, changeText, editorLabel, groupWrites, hasUnseenShelved, type EditsPage, type HistoryEntry, type ShelvedItem, type WriteGroup } from "../shared/editHistory";
 import { writePills, type ActionPill } from "../shared/historyPill";
 import { api, currentVideos, onStoreChange, reloadAll, replaceVideo } from "./data";
 import { Link, playHref } from "./router";
@@ -30,14 +30,7 @@ const clock = (iso: string) => {
   return d ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "";
 };
 
-function change(e: HistoryEntry): string | null {
-  if (!e.fieldName || (e.oldValue == null && e.newValue == null) || e.description.includes("→")) return null;
-  if (e.fieldName === "song_id" || e.fieldName === "version_id" || e.fieldName === "artist_id") return null; // ids say nothing
-  const before = showValue(e.oldValue), after = showValue(e.newValue);
-  if (before === "—") return after; // set from nothing: just the new value, not "— → x"
-  if (after === "—") return `cleared (was ${before})`;
-  return `${before} → ${after}`;
-}
+const change = changeText;
 
 /**
  * A write's action marks (#159, #223): create, soft delete, undo, Repoint, share, Elevate, expose, … An ordinary edit

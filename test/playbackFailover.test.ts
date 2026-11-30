@@ -15,7 +15,7 @@ const DECODE = 3;
 
 function rig(settings: PlaybackSettings = TV_SETTINGS) {
   const el = new FakeVideo();
-  const server = new MemoryServer();
+  const server = settings === WEB_SETTINGS ? MemoryServer.web() : new MemoryServer();
   const clock = new ManualClock();
   const said: string[] = [];
   let emptied = 0;
@@ -199,6 +199,27 @@ for (const [side, settings] of SIDES) {
       await flush();
       expect(r.el.calls.at(-1)).toBe("play");
       expect(r.el.paused).toBe(false);
+    });
+
+    test("a failover keeps playing when the engine fires a pause after the error (as seen in the smoke run)", async () => {
+      const r = rig(settings);
+      await playing(r, videoOf([copyOf(1), copyOf(2)]));
+      r.server.setFileStatus(1, 404);
+      r.el.failThenPause(NETWORK);
+      await flush();
+      expect(r.el.src).toBe("/f/2");
+      expect(r.session.pending).toMatchObject({ play: true });
+    });
+
+    test("a file deleted under the play fails over though the library has not noticed yet (the file is asked on both sides)", async () => {
+      const r = rig(settings);
+      await playing(r, videoOf([copyOf(1), copyOf(2)])); // the Video still says Copy 1 is Available
+      r.server.setFileStatus(1, 404);
+      r.el.failThenPause(NETWORK);
+      await flush();
+      expect(r.server.fileAsks).toEqual([1]);
+      expect(r.el.src).toBe("/f/2");
+      expect(r.session.failed.has(1)).toBe(false); // lost, not failed: it plays again once the file is back
     });
 
     test("a recovered outage keeps playing", async () => {

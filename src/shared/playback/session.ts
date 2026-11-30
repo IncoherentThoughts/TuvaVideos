@@ -740,32 +740,39 @@ export class PlaybackSession {
     if (!this.isCurrent(token)) return
     if (this.settings.live.fallsBackToOriginal && this.s.quality !== "orig") return void this.fallBackToOriginal(id, this.s.quality, pos, play)
     const counts = { decodeRetried: this.decodeRetried.has(id), netTries: this.netTries, outageTries: this.outageTries, hiccupTries: this.hiccups.get(id) ?? 0 }
-    let act: PlayErrorAction
+    // Ask why, with what the side's adapter offers (both sides ask the file since #281; the TV also refreshes the Video):
+    // nothing answering is an outage; the Copy gone from the Video, or its file not served, is a Copy lost.
+    const srv = this.server
+    let answered = false
+    let intact = true
     let cur: CopyDto | undefined
-    const askFile = this.settings.prepareFallbacks // web: the file's 503 may be a Fallback not made yet
-    if (askFile) {
-      const status = (await this.server.fileStatus?.(id).catch(() => null)) ?? null
-      if (!this.isCurrent(token)) return
-      let fallbackReady: boolean | undefined
-      if (status === 503) {
-        const info = (await this.server.copyInfo?.(id).catch(() => null)) ?? null
-        if (!this.isCurrent(token)) return
-        fallbackReady = !(info && info.playback !== "native" && readPrepare(info.fallback).kind !== "ready")
-      }
-      const intact = status != null && status >= 200 && status < 300 // a 404: the file went Missing
-      act = onPlayError({ serverAnswered: status != null, code, intact, fileStatus: status ?? undefined, fallbackReady, ...counts })
-    } else {
+    if (srv.video) {
       const videoId = this.resume?.videoId ?? this.video?.id
-      const fresh = videoId != null ? ((await this.server.video?.(videoId).catch(() => null)) ?? null) : null
+      const fresh = videoId != null ? ((await srv.video(videoId).catch(() => null)) ?? null) : null
       if (!this.isCurrent(token)) return
       if (fresh) {
+        answered = true
         this.video = fresh
         this.hooks.refreshed?.(fresh)
       }
       cur = this.find(id)
-      const intact = !!cur && cur.available && !cur.missing
-      act = onPlayError({ serverAnswered: !!fresh, code, intact, ...counts })
+      intact = !!cur && cur.available && !cur.missing
     }
+    let status: number | null = null
+    let fallbackReady: boolean | undefined
+    if (srv.fileStatus) {
+      status = (await srv.fileStatus(id).catch(() => null)) ?? null
+      if (!this.isCurrent(token)) return
+      if (status != null) answered = true
+      if (status === 503 && this.settings.prepareFallbacks) {
+        // web: the 503 may be a Fallback not made yet
+        const info = (await srv.copyInfo?.(id).catch(() => null)) ?? null
+        if (!this.isCurrent(token)) return
+        fallbackReady = !(info && info.playback !== "native" && readPrepare(info.fallback).kind !== "ready")
+      }
+      if (status != null && status !== 503 && (status < 200 || status >= 300)) intact = false // a 404: the file is gone
+    }
+    const act: PlayErrorAction = onPlayError({ serverAnswered: answered, code, intact, fileStatus: status ?? undefined, fallbackReady, ...counts })
     if (act.t === "lose") {
       this.set({ reconnecting: false })
       return this.lose(id, act.failed, pos, play)
@@ -779,7 +786,7 @@ export class PlaybackSession {
     this.setPending({ at: pos, play, announce: false })
     await this.clock.sleep(act.ms)
     if (!this.isCurrent(token)) return
-    if (!askFile && !cur) return // the Copy is not in the Video as last known: nothing to load again
+    if (srv.video && !cur) return // the Copy is not in the Video as last known: nothing to load again
     void this.openCopy(id, pos, play)
   }
 }

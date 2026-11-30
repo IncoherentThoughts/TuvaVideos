@@ -29,9 +29,9 @@ export interface VideoPort {
 
 /**
  * The server calls the session makes. One adapter per side, built on its own client (`src/web/playbackServer.ts`,
- * `src/tv/playbackServer.ts`). What is asked after a media error follows `prepareFallbacks`: web asks for the file
- * (its 503 is how a Fallback not made shows), then the Copy's info, and waits out a Fallback; the TV refreshes the
- * Video. Each adapter implements its side's optional calls.
+ * `src/tv/playbackServer.ts`). After a media error the session asks what the adapter offers: both ask for the file;
+ * the TV also refreshes the Video; web, on a 503, asks the Copy's info (is its Fallback made) and waits one out. Each
+ * adapter implements its side's optional calls.
  */
 export interface PlaybackServer {
   /** `GET /api/copies/:id/keyframes` for this Copy (the web adapter routes a Home Server Copy's negative id). */
@@ -42,9 +42,12 @@ export interface PlaybackServer {
    * hidden, so the write must survive it (web: `sendBeacon`; TV: the same keepalive fetch as any write).
    */
   saveResume(w: ResumeWrite, leaving: boolean): void
-  /** TV (no `prepareFallbacks`): `GET /api/videos/:id`, refreshing the Video; null when the server does not answer. */
+  /** TV, after an error: `GET /api/videos/:id`, refreshing the Video; null when the server does not answer. */
   video?(videoId: string): Promise<VideoDto | null>
-  /** Web (`prepareFallbacks`): the status of a one-byte Range request for the Copy's file; null when nothing answers. */
+  /**
+   * Both, after an error (#281): the status of a request for the Copy's file (web a one-byte Range GET, TV a HEAD); null
+   * when nothing answers. A 404 is a file gone before the library noticed.
+   */
   fileStatus?(copyId: number): Promise<number | null>
   /** Web: `GET /api/copies/:id`, its body parsed whatever the status (as the Player did); null when nothing answers. */
   copyInfo?(copyId: number): Promise<CopyDto | null>
@@ -157,9 +160,8 @@ export interface PlaybackSettings {
   resumeNamesHomeCopy: boolean
   /**
    * A Copy that needs a Fallback (`needsPrepare`) waits for it, shown `preparing` (web). TV: never; its server makes
-   * Fallbacks at scan time, and a Copy the TV cannot play as-is plays as a Live stream. It also picks what the one
-   * retry policy (`RETRY`, src/shared/playback/retry.ts) asks after an error: on, the file (a 503 may be a Fallback not
-   * made yet); off, the Video.
+   * Fallbacks at scan time, and a Copy the TV cannot play as-is plays as a Live stream. After an error, a 503 for the
+   * file asks the Copy's info whether its Fallback is made only when this is on; off, a 503 is a drive hiccup.
    */
   prepareFallbacks: boolean
   /** The Live stream's per-side behaviour (below). */

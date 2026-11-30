@@ -88,6 +88,11 @@ export class FakeVideo implements VideoPort {
     this.isPaused = true;
     this.fail(code);
   }
+  /** A fatal error as the Browser pane's Chromium was seen to give it (#281 smoke): "error", then "pause" with the error set. */
+  failThenPause(code: number) {
+    this.fail(code);
+    this.paused = true;
+  }
   ended() {
     this.paused = true;
     this.emit("ended");
@@ -152,9 +157,16 @@ export class MemoryServer implements PlaybackServer {
   setFileStatus(copyId: number, ...s: (number | null)[]) {
     this.statuses.set(copyId, s);
   }
-  video(videoId: string): Promise<VideoDto | null> {
+  /** TV only: the web adapter has no Video refresh (`MemoryServer.web()`), so neither does a web session's fake. */
+  video?: (videoId: string) => Promise<VideoDto | null> = (videoId) => {
     this.videoAsks.push(videoId);
     return this.slow(() => (this.down ? Promise.reject(new Error("unreachable")) : Promise.resolve(this.videoAnswer)));
+  };
+  /** The server as the web adapter offers it: no `video()`. */
+  static web(): MemoryServer {
+    const s = new MemoryServer();
+    s.video = undefined;
+    return s;
   }
   fileStatus(copyId: number): Promise<number | null> {
     this.fileAsks.push(copyId);

@@ -9,7 +9,7 @@ import { FakeVideo, ManualClock, MemoryServer, copyOf, videoOf } from "./helpers
 
 function rig(settings: PlaybackSettings = TV_SETTINGS, known: number | null = null) {
   const el = new FakeVideo();
-  const server = new MemoryServer();
+  const server = settings === WEB_SETTINGS ? MemoryServer.web() : new MemoryServer();
   const clock = new ManualClock();
   const session = new PlaybackSession({ element: el, server, clock, settings, knownResume: known });
   let lastPos = 0;

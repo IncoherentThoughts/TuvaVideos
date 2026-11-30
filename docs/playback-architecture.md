@@ -191,13 +191,9 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 | Home Server Copy in a Resume write (`resumeNamesHomeCopy`) | `copyId: null` | names the Copy (TV has no Home Server Copies yet) |
 | Leaving the page | `sendBeacon` | the keepalive `fetch` every TV write uses |
 | Copy id on `stop()` (`releaseCopyOnStop`) | kept: Retry on "Home Server unreachable" reloads it | let go: a late error or Resume write names no Copy |
-| Live stream asked at a load (`live.probeOnLoad`) | no: straight to the element; a failure is found there | yes: a busy server is said before the element is touched |
-| Live stream failing mid-play (`live.fallsBackToOriginal`) | said, plays on at Original from the same place | an ordinary media error: the retry policy, the pick stays |
 | Live stream needed at Original (`CopyRules.needsLive`) | never | a Copy the TV profile does not play as-is |
-| Busy message (`live.serverName`, `live.busyMs`) | "This Mac" / "The Home Server" is busy streaming to …, 5 s | "The server is busy streaming to …", 4 s |
-| Quality pick before the metadata (`live.pickPlaysBeforeStart`) | plays as the pending load would | plays |
-| Busy at a load, Copy needs the stream | n/a | `busy` phase, no Copy playing, asked again on the library poll |
-| A refused stream at a pick | "720p is not available: why" | n/a (any non-busy answer goes ahead) |
+| Server named in the busy message (`live.serverName`) | "This Mac" / "The Home Server" | the server's name when the TV knows it (the shell's server, else the `name` of `/api/health`), else "The server" |
+| Busy at a load, Copy needs the stream | n/a | `busy` phase, no Copy playing, asked again once per library poll (`copiesChanged`, a new Video) |
 | At the metadata (`hooks`) | volume, muted and rate from the Audio prefs, aspect; a refused play says "Press space to play" | muted per pref; says "Resuming at"; a refused play asks for Enter |
 
 Tickets add rows as they find drift.
@@ -211,6 +207,17 @@ Tickets add rows as they find drift.
 | A lost Copy on a library poll (`loseOnlyWhenReady`), row 16 | lost in any phase but unavailable/failed (the TV used to wait for `ready`) |
 | Message wording (`CopyRules.switching/picked/back`), row 19 | the desktop's: "Switching to local Copy · mp4 · 1080p" ("Home Server" for one of its Copies), "Copy: mp4 · 1080p", "Copy available again · mp4 · 1080p"; 3 s each (`src/shared/playback/copyMessages.ts`) |
 
+
+**Made the same by #282** (same ruling), so no longer settings:
+
+| Was | Now, on both Players |
+|---|---|
+| Live stream asked at a load (`live.probeOnLoad`), rows 21, 26 | asked at every load of a Live stream: a busy server is said and, with a picked quality, the Copy plays at Original ("… is busy streaming to …: back to Original") |
+| Live stream failing mid-play (`live.fallsBackToOriginal`), row 22 | said ("The 720p Live stream stopped: back to Original") and plays on at Original from the same place, unless the Copy plays only as a Live stream (`CopyRules.needsLive`): that keeps the retry policy and the pick |
+| Busy wording and duration (`live.busyMs`), row 24 | "{server} is busy streaming to …", 5 s (`LIVE_MESSAGE_MS`); only the name differs (above) |
+| Quality pick before the metadata (`live.pickPlaysBeforeStart`), row 25 | follows the pending load: where it was going to play, paused stays paused |
+| A refused stream at a pick, row 28 | "720p is not available: why" (the TV adapter now answers `refused` with the server's reason) |
+| TV re-asking a busy server at request rate (bug) | once per library poll: the session re-asks in `copiesChanged` only for a Video it has not seen (the Player's effect no longer does it) |
 
 ### Testing
 

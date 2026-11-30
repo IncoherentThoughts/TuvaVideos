@@ -12,6 +12,7 @@ import { checkpoint, openDb } from "./db";
 import { FallbackQueue } from "./fallback";
 import { KeyframeIndex } from "./keyframes";
 import { initLog, log } from "./log";
+import { dropNoopShelved } from "./reconcile";
 import { Roots } from "./roots";
 import { Studio, type StudioOptions } from "./studio/service";
 import { Scanner } from "./scan";
@@ -62,6 +63,9 @@ export async function startApp(cfg: Config, opts: { studio?: StudioOptions; quit
   // migration and re-judges rows made under an older profile version (tv-spec 3.1).
   const judged = judgeStaleCopies(db);
   if (judged) log(`TV profile: judged ${judged} Copies`);
+  // #218: Shelved Artists rows shelved by id alone whose names match the Video's Artists now tell the person nothing
+  const noop = dropNoopShelved(db);
+  if (noop) log(`Shelved edits: dropped ${noop} Artists rows that match the Shared Artists`);
 
   const web = new WebBundle(cfg);
   await web.build();

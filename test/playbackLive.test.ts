@@ -16,7 +16,7 @@ const TV_LIVE_COPY = { tv: { decision: null, order: "live" } } as const;
 
 function rig(settings: PlaybackSettings = WEB_SETTINGS) {
   const el = new FakeVideo();
-  const server = new MemoryServer();
+  const server = settings === WEB_SETTINGS ? MemoryServer.web() : new MemoryServer();
   const clock = new ManualClock();
   const live = new FakeLive();
   const said: string[] = [];

@@ -40,12 +40,12 @@ Decided 2026-11-29 in the grilling for [Map #265](https://github.com/IncoherentT
 
 - **Shape**: a plain TypeScript class in `src/shared/playback/`, created once per Player, holding what the Players keep in `R.current` today for playback. Not a React hook: it tests in `bun test` with no renderer.
 - **Ports** (what the session is given):
-  - `VideoPort` — only the element members the session touches: `src`, `currentTime`, `paused`, `error`, `readyState`, `duration`, `play()`, `pause()`, `load()`, `getAttribute("src")` and `removeAttribute("src")` (#268: is a source set; empty the element), and the events it listens to (`loadedmetadata`, `error`). A real `<video>` satisfies it; tests use a fake that emits events on command. hls.js (web) vs native HLS (TV) stays on the Player's side of this port.
+  - `VideoPort` — only the element members the session touches: `src`, `currentTime`, `paused`, `error`, `readyState`, `duration`, `play()`, `pause()`, `load()`, `getAttribute("src")` and `removeAttribute("src")` (#268: is a source set; empty the element), and the events it listens to (`loadedmetadata`, `error`, and `play`/`pause` for the play state, #281). A real `<video>` satisfies it; tests use a fake that emits events on command. hls.js (web) vs native HLS (TV) stays on the Player's side of this port.
   - `PlaybackServer` — the server calls playback makes: refresh the Video, the Keyframe index, save the Resume position, Fallback readiness, Live-stream answers (including `503 busy`). One adapter per side, built on its own client (`src/web` same-origin `fetch`; `src/tv/data.ts` with the shell's base URL and headers). Two adapters make it a real seam; tests use an in-memory one.
   - `{ sleep, now }` — real timers by default; tests pass a manual clock so retry waits, the 3 s Keyframe poll and the 5 s Resume interval run instantly.
   - **Settings** — the per-side differences, named (below).
 - **Reporting back**: `subscribe(listener)` delivers one state snapshot; `say(text)` (passed in) carries transient messages. No per-event callbacks.
-- **Retry**: one policy, grown from `src/tv/playRetry.ts` (now `src/shared/playback/retry.ts`, #268), configured per side (`RetrySettings`): TV keeps the outage backoff (1.5, 3, 5, 8, 12, then every 15 s) and the one decode retry; web keeps its drive-hiccup retry (on a `503` for the file, two more tries 1.5 s apart). Web's observable behaviour does not change.
+- **Retry**: one policy, grown from `src/tv/playRetry.ts` (now `src/shared/playback/retry.ts`, #268). Until #281 it was configured per side; the owner ruled on 2026-11-29 (Map #265 drift table, rows 12–14) that both Players ride out an outage the same way, so it is one policy, `RETRY`, on both: the outage backoff (1.5, 3, 5, 8, 12, then every 15 s), four network retries, the one decode retry, and the web's drive-hiccup retry (a `503` for the file: two more tries 1.5 s apart). After an error both ask for the Copy's file; the TV also refreshes the Video (below).
 - **Drift**: any other difference found between the Players is kept exactly, as a setting, and listed under **Drift found** in that ticket's PR for the owner to rule on later. A ticket changes behaviour only where the Map says so.
 - **Out of scope**: Playlist control (an Entry ending, a Chapter Entry widening, next/previous) stays where it is; the Player tells the session what to play. Merging `src/web/data.ts` and `src/tv/data.ts`. Seeking (`seekTo`, the A-B and Chapter loops, `SeekThrottle`) stays in the Player and reads the Keyframe index from the session (`session.keyframes`).
 
@@ -121,8 +121,9 @@ interface PlaybackHooks {     // the Player's duties, until what they serve move
 
 interface PlaybackServer {    // per side: src/web/playbackServer.ts, src/tv/playbackServer.ts
   keyframes(copyId); saveResume(write, leaving)
-  video?(videoId)             // TV probe: refresh the Video
-  fileStatus?(copyId); copyInfo?(copyId); prepare?(copyId, { sleep, cancelled, onProgress })  // web probe and Fallback wait
+  video?(videoId)             // TV, after an error: refresh the Video
+  fileStatus?(copyId)         // both, after an error (#281): web a one-byte Range GET, TV a HEAD (no preflight from the shell)
+  copyInfo?(copyId); prepare?(copyId, { sleep, cancelled, onProgress })  // web: is the Fallback made (on a 503), and its wait
   live?(copyId, q): Promise<{ status: "ok" } | { status: "busy", holders } | { status: "refused", reason }>  // #269: web reads all three; TV only busy
   fileUrl?(copyId)            // web: a Copy's file URL (negative id: /home/…), handed to hooks.load as `src` (#270)
   home?(): Promise<{ connected, server }>  // web: the Home Server's health now; rejects when this machine's server does not answer
@@ -135,8 +136,9 @@ interface LiveElement {       // per side, the element side of a Live stream: sr
 
 interface CopyRules {         // per side: src/web/playbackCopies.ts, src/tv/playbackCopies.ts
   copies(video); best(video, skip); next(video, lostId, failed)   // ranking: web this Mac then the Home Server; TV pickPlayable
-  switching(c); picked(c); back(c)                                // what is said, { text, ms? }
+  needsLive?(c)                                                   // TV: a Copy its profile does not play as-is
 }
+// what a Copy switch says is shared since #281 (src/shared/playback/copyMessages.ts): switchingMessage, pickedMessage, backMessage, 3 s each
 ```
 
 **`preparing` and TV's `remux` are two phases.** Web `preparing` is a Fallback being made, with progress, and moves on by itself. TV's `remux` was a Copy that needs a Live stream the server cannot make right now (busy), asked again on each library poll; it is `busy` now (a rename, same behaviour). The TV has no `preparing`: its server makes Fallbacks at scan time.
@@ -149,10 +151,17 @@ interface CopyRules {         // per side: src/web/playbackCopies.ts, src/tv/pla
 
 **Load token.** Every load begins in `openCopy` (before any Fallback wait) and the `load` hook attaches under that token. The old Copy keeps playing on web while a Fallback is prepared: the session's `begin` (private) does not touch `started` or the element.
 
-**Retry and failover (#268).** The session listens to the element's `error` (through `setElement`, so a replaced TV element no longer counts). With a source set, it takes the position and play state (the element's once `started`, else the pending ones), offers the error to `hooks.mediaError`, then probes per `RetrySettings.probe` and asks `onPlayError` (`src/shared/playback/retry.ts`):
+**Retry and failover (#268, one policy since #281).** The session listens to the element's `error` (through `setElement`, so a replaced TV element no longer counts). With a source set, it takes the position and play state (once `started`, the play state as the user or the session last set it, else the pending ones), lets a Home Server Copy go its own way first (below: for a negative id the drop and hold win), then asks why and runs `onPlayError` (`src/shared/playback/retry.ts`, `RETRY`), the same on both Players:
 
-- TV (`TV_RETRY`, probe `"video"`): refresh the Video. No answer: retry the same Copy with the outage backoff (1.5, 3, 5, 8, 12, then 15 s), `reconnecting`. Copy no longer Available or Missing: lose it (fail over, else "Copy unavailable"). A network or aborted error: four retries with the same backoff, `reconnecting`, then "Copy unavailable". Anything else: one retry after 1.5 s, then "failed" (the codecs message). The counters start over when a load reaches its metadata; the decode retry is spent per Copy.
-- Web (`WEB_RETRY`, probe `"file"`): a one-byte Range request for the file. A 503 whose Copy info says the Fallback is not made: load again through prepare. Another 503: two more tries 1.5 s apart (per Copy, for the Player's life), then lose as failed. Any other status, or no answer: lose as failed.
+- **Asking why**, with what the adapter offers. Both ask for the file (`fileStatus`); the TV also refreshes the Video (`video`); web, on a 503, asks the Copy's info (`prepareFallbacks`). Nothing answering is an outage. A Copy no longer Available or Missing in the refreshed Video, or a file not served (a 404: deleted before the library noticed), is a Copy gone. The TV used to ask the Video only, so a file deleted under the play reloaded the same Copy for ever (each reload reached its metadata from Chromium's media cache and reset the counters); found in the #281 smoke run.
+- **No answer**: retry the same Copy with the outage backoff (1.5, 3, 5, 8, 12, then every 15 s), `reconnecting` ("Lost the Library Server · retrying…" on both), for as long as it takes.
+- **A 503 for the file** (web): the Fallback not made: load again through prepare. Made: the drive hiccuping, two more tries 1.5 s apart, then lose as failed. No `reconnecting`.
+- **The Copy gone**: lose it (fail over, else "Copy unavailable").
+- **A network or aborted error** with the server answering: four retries with the same backoff, `reconnecting`, then "Copy unavailable" (not failed: it plays again when the library says it is back).
+- **Anything else**: one retry after 1.5 s, then "failed" (the codecs message).
+- **Counters.** The network, outage and 503 retries count in a row and start over when a load reaches its metadata; the decode retry is spent once per Copy for the session's life (one Player visit).
+
+**The play state across an error (#281).** Chrome marks the element paused around a fatal error (the #281 smoke run saw the Browser pane's Chromium fire `error`, then a `pause` with the error set; the ticket reported it paused before `error`), so `!el.paused` read at the error could say "paused" and the next Copy (or the recovered one) loaded paused. Both orders are pinned by tests. The session keeps the play state from the element's `play` and `pause` events instead (a `pause` that arrives with the error already set is ignored; a refused `play()` counts as paused) and reads it wherever it carries a play on: a media error, a lost Copy, a Live stream failing, a Home Server drop, `pickCopy` and `pickQuality`. A Copy lost before its metadata plays as its load was going to.
 
 Every answer is checked against the load token taken at the error: a newer load, `stop()` or `close()` drops it, as does the retry's sleep (the injected clock). `lose` writes Resume, fails over to `CopyRules.next` at the same place and play state, else stops, keeps the place (`hold`), empties the element and shows "failed" or "unavailable".
 
@@ -174,15 +183,13 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 
 | Setting | Web | TV |
 |---|---|---|
-| Retry (`retry`) | `WEB_RETRY`: drive hiccup, two more tries 1.5 s apart on `503`; Fallback not made: prepare; else lose as failed | `TV_RETRY`: outage backoff, four network retries, one decode retry |
-| Fallbacks (`prepareFallbacks`) | waited out, `preparing` | never (made at scan time) |
-| A lost Copy on a library poll (`loseOnlyWhenReady`) | lost in any phase but unavailable/failed | lost only once `ready` |
+| Fallbacks (`prepareFallbacks`) | waited out, `preparing`; after an error a 503 for the file asks whether the Fallback is made | never (made at scan time); a 503 is a drive hiccup |
+| Asked after an error (`PlaybackServer`) | the file (one-byte Range GET) | the Video, and the file (HEAD) |
 | A Copy back after "unavailable" (`copiesChanged(video, play?)`) | plays as the last load did | plays if not paused or the pending play said so (the TV passes it) |
 | Copy ranking (`CopyRules`) | this Mac's usable Copies, then the Home Server's (`preferredCopies`, `bestCopy`/`nextCopy`) | `pickPlayable`: as-is before Live stream, local first |
 | Home Server Copies (`home`) | on: negative Copy ids, routed to `/home/…` by the adapter (`fileUrl`, `keyframes`, `live`, …); the Home Server asked after an error (`PlaybackServer.home`); a health check every 30 s (`home.checkMs`) | off |
 | Home Server Copy in a Resume write (`resumeNamesHomeCopy`) | `copyId: null` | names the Copy (TV has no Home Server Copies yet) |
 | Leaving the page | `sendBeacon` | the keepalive `fetch` every TV write uses |
-| Message wording (`CopyRules`) | "Switching to local/Home Server Copy · mp4 · 1080p" (2.2 s); "Copy: …"; "Copy available again · …" (2.2 s) | "Switching to local Copy · mp4 · h264 aac · 1080p" (3 s); "Copy: … · local"; "Copy available again · …" (2.6 s) |
 | Copy id on `stop()` (`releaseCopyOnStop`) | kept: Retry on "Home Server unreachable" reloads it | let go: a late error or Resume write names no Copy |
 | Live stream asked at a load (`live.probeOnLoad`) | no: straight to the element; a failure is found there | yes: a busy server is said before the element is touched |
 | Live stream failing mid-play (`live.fallsBackToOriginal`) | said, plays on at Original from the same place | an ordinary media error: the retry policy, the pick stays |
@@ -194,6 +201,15 @@ Stays in the Players: keys and controls, OSD, panels, seeking and loops, Playlis
 | At the metadata (`hooks`) | volume, muted and rate from the Audio prefs, aspect; a refused play says "Press space to play" | muted per pref; says "Resuming at"; a refused play asks for Enter |
 
 Tickets add rows as they find drift.
+
+**Made the same by #281** (the owner's ruling on the Map #265 drift table, 2026-11-29), so no longer settings:
+
+| Was | Now, on both Players |
+|---|---|
+| Retry (`retry`: `WEB_RETRY` / `TV_RETRY`), rows 12–14 | one policy, `RETRY`: the outage backoff with "Lost the Library Server · retrying…", four network retries ending as "Copy unavailable", one decode retry ending as "failed", and web's 503 path kept (Fallback not made: prepare; a drive hiccup: two more tries). The counters in a row start over at each metadata (web's 503 tries used to last the Player's life); the decode retry is once per Copy per visit. A Home Server Copy's drop and hold (#279) still come first |
+| The play state at an error (bug) | taken from the `play`/`pause` events, not `el.paused` (Chrome marks it paused first): a failover or a recovered outage plays on |
+| A lost Copy on a library poll (`loseOnlyWhenReady`), row 16 | lost in any phase but unavailable/failed (the TV used to wait for `ready`) |
+| Message wording (`CopyRules.switching/picked/back`), row 19 | the desktop's: "Switching to local Copy · mp4 · 1080p" ("Home Server" for one of its Copies), "Copy: mp4 · 1080p", "Copy available again · mp4 · 1080p"; 3 s each (`src/shared/playback/copyMessages.ts`) |
 
 
 ### Testing

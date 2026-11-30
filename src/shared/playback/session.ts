@@ -12,7 +12,8 @@ import { busyMessage, keepQuality, liveSegmentStarts, qualityLabel, type LiveQua
 import { clampTime } from "../playerMath"
 import { RESUME_INTERVAL_MS, ResumeClock, ResumeOwner, adoptResume, storedResume } from "../resume"
 import type { CopyDto, VideoDto } from "../types"
-import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, plainCopyRules, realClock, type Clock, type CopyRules, type LiveAnswer, type LiveElement, type PlaybackServer, type HomeReach, type PlaybackSettings, type Said, type VideoPort } from "./ports"
+import { KEYFRAME_POLL_MS, KEYFRAME_TRIES, plainCopyRules, realClock, type Clock, type CopyRules, type LiveAnswer, type LiveElement, type PlaybackServer, type HomeReach, type PlaybackSettings, type VideoPort } from "./ports"
+import { backMessage, pickedMessage, switchingMessage, type Said } from "./copyMessages"
 import { onPlayError, type PlayErrorAction } from "./retry"
 
 /**
@@ -154,10 +155,15 @@ export class PlaybackSession {
   private closed = false
   private play0 = true
   private readonly failedIds = new Set<number>()
-  private readonly decodeRetried = new Set<number>() // the Copies whose one decode retry is spent (TV)
-  private readonly hiccups = new Map<number, number>() // 503 retries per Copy (web), for the Player's life
+  private readonly decodeRetried = new Set<number>() // the Copies whose one decode retry is spent, for the session's life
+  private readonly hiccups = new Map<number, number>() // 503 retries in a row per Copy (web); cleared at the metadata, like the two below (#281)
   private netTries = 0 // network retries in a row with the server answering; reset at the metadata
   private outageTries = 0 // retries while the server did not answer; reset with netTries
+  /**
+   * Whether the play is playing, as the user or the session last made it ("play"/"pause" events), not as the element
+   * says at an error: Chrome marks it paused before a fatal error fires (#281), and the next Copy would load paused.
+   */
+  private plays = false
   private pend: Pending = { at: 0, play: true, announce: false }
   private isStarted = false
   private readonly resumeClock = new ResumeClock(RESUME_INTERVAL_MS)
@@ -169,6 +175,9 @@ export class PlaybackSession {
   private wroteAt = Number.NEGATIVE_INFINITY
   private readonly onMeta = () => this.metadata()
   private readonly onError = () => void this.mediaError()
+  private readonly onPlay = () => void (this.plays = true)
+  // a "pause" an engine fires with its error already set is the error's, not the user's
+  private readonly onPause = () => void (this.el?.error ? null : (this.plays = false))
 
   constructor(o: PlaybackSessionOptions) {
     this.server = o.server
@@ -216,9 +225,14 @@ export class PlaybackSession {
     if (el === this.el) return
     this.el?.removeEventListener("loadedmetadata", this.onMeta)
     this.el?.removeEventListener("error", this.onError)
+    this.el?.removeEventListener("play", this.onPlay)
+    this.el?.removeEventListener("pause", this.onPause)
     this.el = el
+    this.plays = !!el && !el.paused
     el?.addEventListener("loadedmetadata", this.onMeta)
     el?.addEventListener("error", this.onError)
+    el?.addEventListener("play", this.onPlay)
+    el?.addEventListener("pause", this.onPause)
   }
 
   // ---- opening a Video, picking a Copy ----
@@ -240,8 +254,8 @@ export class PlaybackSession {
     const pos = el && el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0)
     this.writeResume()
     this.failedIds.delete(copyId)
-    this.tell(this.rules.picked(this.find(copyId)))
-    void this.openCopy(copyId, pos, el ? !el.paused : true)
+    this.tell(pickedMessage(this.find(copyId)))
+    void this.openCopy(copyId, pos, el ? this.plays : true)
   }
 
   /**
@@ -284,7 +298,7 @@ export class PlaybackSession {
       if (ans?.status === "refused") return this.say(`${qualityLabel(q)} is not available: ${ans.reason}`, 3000)
     }
     const pos = el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0)
-    const play = this.isStarted ? !el.paused : o.pickPlaysBeforeStart || this.pend.play
+    const play = this.isStarted ? this.plays : o.pickPlaysBeforeStart || this.pend.play
     this.writeResume()
     this.set({ quality: q })
     this.say(`Quality: ${qualityLabel(q)}`)
@@ -297,13 +311,14 @@ export class PlaybackSession {
    */
   private lose(copyId: number, markFailed: boolean, at?: number, play?: boolean) {
     const el = this.el
-    const pos = at ?? (el && el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0))
-    const wasPlaying = play ?? (el ? !el.paused : this.play0)
+    // not started yet (lost while loading, #281): where and how that load was going to play
+    const pos = at ?? (el && el.readyState > 0 ? el.currentTime : this.isStarted ? (this.resume?.fallbackPosition() ?? 0) : this.pend.at)
+    const wasPlaying = play ?? (el && this.isStarted ? this.plays : this.play0)
     if (markFailed) this.failedIds.add(copyId)
     this.writeResume() // before stop(): a write needs `started`
     const n = this.video ? this.rules.next(this.video, copyId, this.failedIds) : null
     if (n) {
-      this.tell(this.rules.switching(n))
+      this.tell(switchingMessage(n))
       void this.openCopy(n.id, pos, wasPlaying)
       return
     }
@@ -330,12 +345,12 @@ export class PlaybackSession {
     if (phase === "unavailable" || phase === "failed") {
       const b = this.rules.best(video, this.failedIds)
       if (b) {
-        this.tell(this.rules.back(b))
+        this.tell(backMessage(b))
         void this.openCopy(b.id, this.s.hold, play)
       }
       return
     }
-    if (this.settings.loseOnlyWhenReady && phase !== "ready") return
+    // in any other phase, loading and preparing too (#281: the TV used to wait for "ready")
     const id = this.s.copyId
     const cur = id != null ? this.rules.copies(video).find((c) => c.id === id) : undefined
     if (cur && (!cur.available || cur.missing)) this.lose(cur.id, false)
@@ -503,7 +518,7 @@ export class PlaybackSession {
       const el = this.el
       if (st?.connected || this.s.copyId !== copyId || this.s.phase === "homedown" || !el) continue
       const pos = el.readyState > 0 ? el.currentTime : (this.resume?.fallbackPosition() ?? 0)
-      this.homeAway(copyId, pos, !el.paused)
+      this.homeAway(copyId, pos, this.plays)
       if (gen !== this.healthGen) return
     }
   }
@@ -604,11 +619,17 @@ export class PlaybackSession {
     this.hooks.prime?.(p)
     if (p.at > 0) el.currentTime = clampTime(p.at, el.duration)
     this.isStarted = true
-    this.netTries = 0 // a load reached its metadata: the network retries start over (TV-2)
+    this.netTries = 0 // a load reached its metadata: the retries in a row start over (TV-2; web's 503 too, #281)
     this.outageTries = 0
+    this.hiccups.clear()
     this.set({ phase: "ready", reconnecting: false })
     this.hooks.started?.(p)
-    if (p.play) el.play().catch(() => this.hooks.playRefused?.())
+    if (p.play)
+      el.play().catch(() => {
+        this.plays = false
+        this.hooks.playRefused?.()
+      })
+    else this.plays = false
   }
 
   /**
@@ -655,7 +676,7 @@ export class PlaybackSession {
     const el = this.el
     if (!this.settings.live.fallsBackToOriginal || this.s.copyId !== copyId || this.s.quality !== q || !el) return
     const pos = this.isStarted ? el.currentTime : this.pend.at
-    const play = this.isStarted ? !el.paused : this.pend.play
+    const play = this.isStarted ? this.plays : this.pend.play
     if (await this.homeDropped(copyId, pos, play)) return
     await this.fallBackToOriginal(copyId, q, pos, play)
   }
@@ -713,36 +734,45 @@ export class PlaybackSession {
     const token = this.tok
     const code = el.error?.code ?? null
     const pos = this.isStarted ? el.currentTime : this.pend.at
-    const play = this.isStarted ? !el.paused : this.pend.play
+    const play = this.isStarted ? this.plays : this.pend.play // not `!el.paused`: Chrome marks it paused first (#281)
+    // a Home Server Copy asks the Home Server first: its drop and hold win over the retry policy (#279)
     if (await this.homeDropped(id, pos, play)) return
     if (!this.isCurrent(token)) return
     if (this.settings.live.fallsBackToOriginal && this.s.quality !== "orig") return void this.fallBackToOriginal(id, this.s.quality, pos, play)
-    const p = this.settings.retry
     const counts = { decodeRetried: this.decodeRetried.has(id), netTries: this.netTries, outageTries: this.outageTries, hiccupTries: this.hiccups.get(id) ?? 0 }
-    let act: PlayErrorAction
+    // Ask why, with what the side's adapter offers (both sides ask the file since #281; the TV also refreshes the Video):
+    // nothing answering is an outage; the Copy gone from the Video, or its file not served, is a Copy lost.
+    const srv = this.server
+    let answered = false
+    let intact = true
     let cur: CopyDto | undefined
-    if (p.probe === "file") {
-      const status = (await this.server.fileStatus?.(id).catch(() => null)) ?? null
-      if (!this.isCurrent(token)) return
-      let fallbackReady: boolean | undefined
-      if (status === 503) {
-        const info = (await this.server.copyInfo?.(id).catch(() => null)) ?? null
-        if (!this.isCurrent(token)) return
-        fallbackReady = !(info && info.playback !== "native" && readPrepare(info.fallback).kind !== "ready")
-      }
-      act = onPlayError({ serverAnswered: status != null, code, intact: true, fileStatus: status ?? undefined, fallbackReady, ...counts }, p)
-    } else {
+    if (srv.video) {
       const videoId = this.resume?.videoId ?? this.video?.id
-      const fresh = videoId != null ? ((await this.server.video?.(videoId).catch(() => null)) ?? null) : null
+      const fresh = videoId != null ? ((await srv.video(videoId).catch(() => null)) ?? null) : null
       if (!this.isCurrent(token)) return
       if (fresh) {
+        answered = true
         this.video = fresh
         this.hooks.refreshed?.(fresh)
       }
       cur = this.find(id)
-      const intact = !!cur && cur.available && !cur.missing
-      act = onPlayError({ serverAnswered: !!fresh, code, intact, ...counts }, p)
+      intact = !!cur && cur.available && !cur.missing
     }
+    let status: number | null = null
+    let fallbackReady: boolean | undefined
+    if (srv.fileStatus) {
+      status = (await srv.fileStatus(id).catch(() => null)) ?? null
+      if (!this.isCurrent(token)) return
+      if (status != null) answered = true
+      if (status === 503 && this.settings.prepareFallbacks) {
+        // web: the 503 may be a Fallback not made yet
+        const info = (await srv.copyInfo?.(id).catch(() => null)) ?? null
+        if (!this.isCurrent(token)) return
+        fallbackReady = !(info && info.playback !== "native" && readPrepare(info.fallback).kind !== "ready")
+      }
+      if (status != null && status !== 503 && (status < 200 || status >= 300)) intact = false // a 404: the file is gone
+    }
+    const act: PlayErrorAction = onPlayError({ serverAnswered: answered, code, intact, fileStatus: status ?? undefined, fallbackReady, ...counts })
     if (act.t === "lose") {
       this.set({ reconnecting: false })
       return this.lose(id, act.failed, pos, play)
@@ -756,7 +786,7 @@ export class PlaybackSession {
     this.setPending({ at: pos, play, announce: false })
     await this.clock.sleep(act.ms)
     if (!this.isCurrent(token)) return
-    if (p.probe === "video" && !cur) return // the Copy is not in the Video as last known: nothing to load again
+    if (srv.video && !cur) return // the Copy is not in the Video as last known: nothing to load again
     void this.openCopy(id, pos, play)
   }
 }

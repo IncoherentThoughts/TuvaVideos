@@ -23,7 +23,7 @@ export const webPlaybackServer: PlaybackServer = {
       else void fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
     } catch {}
   },
-  // after a media error (WEB_RETRY, probe "file"): the file's first byte; a 503 is a Fallback not made or a drive hiccup
+  // after a media error (prepareFallbacks: the file is asked): its first byte; no answer is an outage, a 503 a Fallback not made or a drive hiccup
   fileStatus: async (copyId) => {
     const res = await fetch(routes(copyId).file, { headers: { range: "bytes=0-0" } }).catch(() => null);
     void res?.body?.cancel();

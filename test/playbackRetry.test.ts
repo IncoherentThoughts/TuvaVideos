@@ -1,17 +1,18 @@
-// The retry policy (src/shared/playback/retry.ts, moved from src/tv/playRetry.ts in #268), pure: the TV's outage
-// backoff and decode retry (audit TV-2), and the web's 503 retry. The session drives it in test/playbackFailover.test.ts.
+// The retry policy (src/shared/playback/retry.ts, moved from src/tv/playRetry.ts in #268), pure: one policy for both
+// Players since #281 — the outage backoff, the network retries, the one decode retry (audit TV-2), and the file's 503
+// (web asks for the file). The session drives it in test/playbackFailover.test.ts.
 import { describe, expect, test } from "bun:test";
-import { DECODE_RETRY_MS, MEDIA_ERR_NETWORK, NET_TRIES_WITH_SERVER, TV_RETRY, WEB_RETRY, onPlayError, retryDelayMs, type PlayErrorFacts } from "../src/shared/playback/retry";
+import { DECODE_RETRY_MS, MEDIA_ERR_NETWORK, NET_TRIES_WITH_SERVER, RETRY, onPlayError, retryDelayMs, type PlayErrorFacts } from "../src/shared/playback/retry";
 
 const DECODE = 3;
 const SRC = 4;
 
-describe("TV: retry the network, fail only a real decode error", () => {
+describe("retry the network, fail only a real decode error", () => {
   const f = (o: Partial<PlayErrorFacts> = {}): PlayErrorFacts => ({ serverAnswered: true, code: 3, intact: true, decodeRetried: false, netTries: 0, outageTries: 0, hiccupTries: 0, ...o });
 
   test("the Library Server not answering retries with backoff for as long as it takes, whatever the element says", () => {
     for (const code of [SRC, MEDIA_ERR_NETWORK, DECODE, null]) {
-      expect(onPlayError(f({ serverAnswered: false, code }), TV_RETRY)).toEqual({ t: "retry", ms: 1500, kind: "outage" });
+      expect(onPlayError(f({ serverAnswered: false, code }), RETRY)).toEqual({ t: "retry", ms: 1500, kind: "outage" });
     }
     expect(onPlayError(f({ serverAnswered: false, outageTries: 50, decodeRetried: true, intact: false }))).toEqual({ t: "retry", ms: 15000, kind: "outage" });
     expect([1, 2, 3, 4, 5, 6, 9].map(retryDelayMs)).toEqual([1500, 3000, 5000, 8000, 12000, 15000, 15000]);
@@ -36,22 +37,27 @@ describe("TV: retry the network, fail only a real decode error", () => {
   });
 });
 
-describe("web: a 503 for the file is a Fallback not made or a drive hiccup; anything else loses the Copy", () => {
+describe("the file asked for (web): a 503 is a Fallback not made or a drive hiccup; the rest as above", () => {
   const f = (o: Partial<PlayErrorFacts> = {}): PlayErrorFacts => ({ serverAnswered: true, code: MEDIA_ERR_NETWORK, intact: true, fileStatus: 503, fallbackReady: true, decodeRetried: false, netTries: 0, outageTries: 0, hiccupTries: 0, ...o });
 
   test("a 503 with the Fallback made: two more tries 1.5 s apart, then failed", () => {
-    expect(onPlayError(f(), WEB_RETRY)).toEqual({ t: "retry", ms: 1500, kind: "hiccup" });
-    expect(onPlayError(f({ hiccupTries: 1 }), WEB_RETRY)).toEqual({ t: "retry", ms: 1500, kind: "hiccup" });
-    expect(onPlayError(f({ hiccupTries: 2 }), WEB_RETRY)).toEqual({ t: "lose", failed: true });
+    expect(onPlayError(f())).toEqual({ t: "retry", ms: 1500, kind: "hiccup" });
+    expect(onPlayError(f({ hiccupTries: 1 }))).toEqual({ t: "retry", ms: 1500, kind: "hiccup" });
+    expect(onPlayError(f({ hiccupTries: 2 }))).toEqual({ t: "lose", failed: true });
   });
 
   test("a 503 with the Fallback not made: prepare it, however many tries were made", () => {
-    expect(onPlayError(f({ fallbackReady: false }), WEB_RETRY)).toEqual({ t: "prepare" });
-    expect(onPlayError(f({ fallbackReady: false, hiccupTries: 2 }), WEB_RETRY)).toEqual({ t: "prepare" });
+    expect(onPlayError(f({ fallbackReady: false }))).toEqual({ t: "prepare" });
+    expect(onPlayError(f({ fallbackReady: false, hiccupTries: 2 }))).toEqual({ t: "prepare" });
   });
 
-  test("any other status, or no answer: failed at once (no outage backoff on web)", () => {
-    for (const fileStatus of [200, 206, 404, 500]) expect(onPlayError(f({ fileStatus }), WEB_RETRY)).toEqual({ t: "lose", failed: true });
-    expect(onPlayError(f({ serverAnswered: false, fileStatus: undefined }), WEB_RETRY)).toEqual({ t: "lose", failed: true });
+  test("no answer: the outage backoff (#281: web used to fail the Copy at once)", () => {
+    expect(onPlayError(f({ serverAnswered: false, fileStatus: undefined }))).toEqual({ t: "retry", ms: 1500, kind: "outage" });
+  });
+
+  test("the file served (2xx): the element's error decides, as on the TV; gone (404): unavailable", () => {
+    expect(onPlayError(f({ fileStatus: 206 }))).toMatchObject({ t: "retry", kind: "net" });
+    expect(onPlayError(f({ fileStatus: 200, code: DECODE }))).toMatchObject({ t: "retry", kind: "decode" });
+    expect(onPlayError(f({ fileStatus: 404, intact: false }))).toEqual({ t: "lose", failed: false });
   });
 });

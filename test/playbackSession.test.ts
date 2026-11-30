@@ -10,7 +10,7 @@ import { FakeVideo, ManualClock, MemoryServer, copyOf, flush, videoOf } from "./
 
 function rig(settings: PlaybackSettings = TV_SETTINGS, hooks?: PlaybackHooks) {
   const el = new FakeVideo();
-  const server = new MemoryServer();
+  const server = settings === WEB_SETTINGS ? MemoryServer.web() : new MemoryServer();
   const clock = new ManualClock();
   const session = new PlaybackSession({ element: el, server, clock, settings, hooks });
   const seen: PlaybackState[] = [];

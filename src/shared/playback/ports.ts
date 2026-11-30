@@ -6,7 +6,6 @@ import { bestCopy, nextCopy } from "../copies"
 import type { LiveQuality } from "../liveQuality"
 import type { PrepareResult } from "../prepare"
 import type { CopyDto, KeyframeStatusDto, VideoDto } from "../types"
-import { TV_RETRY, WEB_RETRY, type RetrySettings } from "./retry"
 
 /** The `<video>` members the session touches, and nothing else. hls.js (web) vs native HLS (TV) stays on the Player's side. */
 export interface VideoPort {
@@ -23,15 +22,16 @@ export interface VideoPort {
   getAttribute(name: "src"): string | null
   /** Empties the element when no Copy is left (then `load()`). */
   removeAttribute(name: "src"): void
+  /** The session listens to "loadedmetadata", "error", and "play"/"pause" (the play state from before an error). */
   addEventListener(type: string, listener: (e: Event) => void): void
   removeEventListener(type: string, listener: (e: Event) => void): void
 }
 
 /**
  * The server calls the session makes. One adapter per side, built on its own client (`src/web/playbackServer.ts`,
- * `src/tv/playbackServer.ts`). What is asked after a media error is per side
- * (`RetrySettings.probe`): the TV refreshes the Video; web asks for the file, then the Copy's info, and waits out a
- * Fallback. Each adapter implements its side's optional calls.
+ * `src/tv/playbackServer.ts`). After a media error the session asks what the adapter offers: both ask for the file;
+ * the TV also refreshes the Video; web, on a 503, asks the Copy's info (is its Fallback made) and waits one out. Each
+ * adapter implements its side's optional calls.
  */
 export interface PlaybackServer {
   /** `GET /api/copies/:id/keyframes` for this Copy (the web adapter routes a Home Server Copy's negative id). */
@@ -42,9 +42,12 @@ export interface PlaybackServer {
    * hidden, so the write must survive it (web: `sendBeacon`; TV: the same keepalive fetch as any write).
    */
   saveResume(w: ResumeWrite, leaving: boolean): void
-  /** TV (`probe: "video"`): `GET /api/videos/:id`, refreshing the Video; null when the server does not answer. */
+  /** TV, after an error: `GET /api/videos/:id`, refreshing the Video; null when the server does not answer. */
   video?(videoId: string): Promise<VideoDto | null>
-  /** Web (`probe: "file"`): the status of a one-byte Range request for the Copy's file; null when nothing answers. */
+  /**
+   * Both, after an error (#281): the status of a request for the Copy's file (web a one-byte Range GET, TV a HEAD); null
+   * when nothing answers. A 404 is a file gone before the library noticed.
+   */
   fileStatus?(copyId: number): Promise<number | null>
   /** Web: `GET /api/copies/:id`, its body parsed whatever the status (as the Player did); null when nothing answers. */
   copyInfo?(copyId: number): Promise<CopyDto | null>
@@ -102,15 +105,10 @@ export interface PrepareWait {
   onProgress(progress: number | null): void
 }
 
-/** A transient message and how long it shows (no `ms`: the Player's default). */
-export interface Said {
-  text: string
-  ms?: number
-}
-
 /**
- * Which Copies a play may use, in what order, and what is said on a switch. One per side, because each ranks by its
- * own Playback profile and words its own messages (`src/web/playbackCopies.ts`, `src/tv/playbackCopies.ts`).
+ * Which Copies a play may use, and in what order. One per side, because each ranks by its own Playback profile
+ * (`src/web/playbackCopies.ts`, `src/tv/playbackCopies.ts`). What is said on a switch is the same on both (#281,
+ * src/shared/playback/copyMessages.ts).
  */
 export interface CopyRules {
   /** The Copies of the Video a Copy id is looked up in (web: this Mac's, then the Home Server's). */
@@ -119,12 +117,6 @@ export interface CopyRules {
   best(video: VideoDto, skip: ReadonlySet<number>): CopyDto | null
   /** Where to fail over to when `lostId` is lost: never `lostId`, never a failed Copy. */
   next(video: VideoDto, lostId: number, failed: ReadonlySet<number>): CopyDto | null
-  /** Said when failing over to `c`. */
-  switching(c: CopyDto): Said
-  /** Said when the user picks a Copy (undefined: not in the Video). */
-  picked(c: CopyDto | undefined): Said
-  /** Said when `c` plays again after "Copy unavailable". */
-  back(c: CopyDto): Said
   /** The Copy plays only as a Live stream, even at Original (TV: a Copy the TV profile does not play as-is). Web: none. */
   needsLive?(c: CopyDto): boolean
 }
@@ -134,9 +126,6 @@ export const plainCopyRules: CopyRules = {
   copies: (v) => v.copies,
   best: (v, skip) => bestCopy(v.copies, skip),
   next: (v, lostId, failed) => nextCopy(v.copies, lostId, failed),
-  switching: (c) => ({ text: `Switching to Copy ${c.id}` }),
-  picked: (c) => ({ text: `Copy ${c?.id ?? "?"}` }),
-  back: (c) => ({ text: `Copy ${c.id} available again` }),
 }
 
 /** One Resume write: the position as stored (`storedResume`), and the Copy it was playing (null: none, or not named). */
@@ -169,18 +158,12 @@ export interface PlaybackSettings {
    * Video's, and the Home Server's id means nothing to this server); TV: yes. Drift, kept.
    */
   resumeNamesHomeCopy: boolean
-  /** The retry policy (src/shared/playback/retry.ts): TV's outage backoff and decode retry, web's 503 retry. */
-  retry: RetrySettings
   /**
    * A Copy that needs a Fallback (`needsPrepare`) waits for it, shown `preparing` (web). TV: never; its server makes
-   * Fallbacks at scan time, and a Copy the TV cannot play as-is plays as a Live stream.
+   * Fallbacks at scan time, and a Copy the TV cannot play as-is plays as a Live stream. After an error, a 503 for the
+   * file asks the Copy's info whether its Fallback is made only when this is on; off, a 503 is a drive hiccup.
    */
   prepareFallbacks: boolean
-  /**
-   * The library moved and the playing Copy is no longer Available (`copiesChanged`): TV loses it only once `ready`;
-   * web in any phase but "unavailable" and "failed" (also while loading, preparing or "homedown"). Drift, kept.
-   */
-  loseOnlyWhenReady: boolean
   /** The Live stream's per-side behaviour (below). */
   live: LiveSettings
   /** Home Server Copies (negative Copy ids) are handled by the session: web only. Absent: the TV never sees one. */
@@ -216,8 +199,8 @@ export interface LiveSettings {
 const WEB_LIVE: LiveSettings = { probeOnLoad: false, fallsBackToOriginal: true, busyMs: 5000, serverName: (id) => (id < 0 ? "The Home Server" : "This Mac"), pickPlaysBeforeStart: false }
 const TV_LIVE: LiveSettings = { probeOnLoad: true, fallsBackToOriginal: false, busyMs: 4000, serverName: () => "The server", pickPlaysBeforeStart: true }
 
-export const WEB_SETTINGS: PlaybackSettings = { releaseCopyOnStop: false, resumeNamesHomeCopy: false, retry: WEB_RETRY, prepareFallbacks: true, loseOnlyWhenReady: false, live: WEB_LIVE, home: { checkMs: 30_000 } }
-export const TV_SETTINGS: PlaybackSettings = { releaseCopyOnStop: true, resumeNamesHomeCopy: true, retry: TV_RETRY, prepareFallbacks: false, loseOnlyWhenReady: true, live: TV_LIVE }
+export const WEB_SETTINGS: PlaybackSettings = { releaseCopyOnStop: false, resumeNamesHomeCopy: false, prepareFallbacks: true, live: WEB_LIVE, home: { checkMs: 30_000 } }
+export const TV_SETTINGS: PlaybackSettings = { releaseCopyOnStop: true, resumeNamesHomeCopy: true, prepareFallbacks: false, live: TV_LIVE }
 
 /** The Keyframe index poll (spec 4.1): a Copy being indexed (202) is asked again every 3 s, at most 60 times. */
 export const KEYFRAME_TRIES = 60

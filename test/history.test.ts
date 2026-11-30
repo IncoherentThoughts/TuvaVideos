@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { editBelongsTo } from "../src/shared/archiveWire";
-import { decodeValue, editorLabel, groupWrites, type HistoryEntry } from "../src/shared/editHistory";
+import { changeText, decodeValue, describe as describeText, editorLabel, groupWrites, showValue, type HistoryEntry } from "../src/shared/editHistory";
 import { openDb } from "../src/server/db";
 import { clearShelved, dropShelved, listEdits, shelvedItems, videoHistory } from "../src/server/editHistory";
 import { shelve } from "../src/server/localCopy/meta";
@@ -12,7 +12,7 @@ import {
   ALREADY_UNDONE_LINE, archiveCall, CONFIRM_NOT_UNDOABLE_LINE, copyBackOp, GONE_LINE, inverseOf, NOT_HERE_LINE, NOT_RECORDED_LINE, NOT_UNDOABLE_LINE,
   routeFor, UNDO_SHARED_LINE, UNREJECTED_GONE_LINE, undoBlock, type ArchiveCallSpec, type LinkChapter, type LinkOp, type LinkVideo, type UndoContext,
 } from "../src/web/writeOps";
-import { insertChapterRejection, insertVideo, U } from "./helpers/seed";
+import { insertArchiveArtist, insertChapterRejection, insertVideo, U } from "./helpers/seed";
 
 const MIGRATIONS = join(import.meta.dir, "..", "migrations");
 const STAMP = "2026-10-17T10:00:00.000Z";
@@ -231,5 +231,39 @@ describe("Shelved edits: list, drop, clear (§7.4)", () => {
     expect(clearShelved(db, v1)).toBe(1);
     expect(clearShelved(db)).toBe(1);
     expect(shelvedItems(db)).toEqual([]);
+  });
+});
+
+describe("history text: Artist names, no ids, no unchanged changes (#219)", () => {
+  const ID = "00a54361-8467-492b-a14c-c40f3b626b52";
+  const edit = (o: Partial<HistoryEntry>) => E("artists.replaced", { fieldName: "artists", description: "Artists changed", ...o });
+  test("an Artist id reads as its name, or (unknown Artist), never the UUID", () => {
+    expect(showValue(ID, { [ID]: "Ай" })).toBe("Ай");
+    expect(showValue(ID)).toBe("(unknown Artist)");
+    expect(showValue([{ name: "Ай" }, ID])).toBe("Ай, (unknown Artist)");
+    expect(showValue([{ id: ID }], { [ID]: "Ай" })).toBe("Ай");
+    expect(describeText(`Removed ${ID}`)).toBe("Removed (unknown Artist)");
+  });
+  test("change line: ids resolved, and nothing when before and after read the same", () => {
+    expect(changeText(edit({ oldValue: [{ id: "A1", name: "Ай" }], newValue: [{ id: "A1", name: "Ай" }] }))).toBeNull();
+    expect(changeText(edit({ oldValue: [{ id: "A1", name: "Ай" }], newValue: [{ id: "A2", name: "Ай" }, ID] }))).toBe("Ай → Ай, (unknown Artist)");
+    expect(changeText(edit({ oldValue: ["Ай"], newValue: [ID], artistNames: { [ID]: "Ой" } }))).toBe("Ай → Ой");
+    expect(changeText(E("video.type_changed", { fieldName: "type", oldValue: "song", newValue: "song" }))).toBeNull();
+    expect(changeText(E("video.type_changed", { fieldName: "type", oldValue: "concert", newValue: "song" }))).toBe("concert → song");
+  });
+  test("a description that embeds x → x is cut to x", () => {
+    expect(describeText("Type song confirmed · song → song")).toBe("Type song confirmed · song");
+    expect(describeText("Type changed · concert → song")).toBe("Type changed · concert → song");
+  });
+  test("the Edits view and a Video's history carry names, not ids", () => {
+    const { db, v1 } = seedHistory();
+    insertArchiveArtist(db, { id: ID, name: "Айдын" });
+    db.prepare("INSERT INTO video_edit_history (id, video_id, target_type, target_id, editor_id, event_type, field_name, old_value, new_value, description, created_at, updated_at) VALUES (?, ?, 'video', ?, 'u1', 'artists.replaced', 'artists', ?, ?, ?, ?, ?)")
+      .run("h9", v1, v1, JSON.stringify([{ id: ID, name: "Айдын" }]), JSON.stringify([ID, "61727400-0000-8000-8000-000000000087"]), `Artists changed ${ID}`, "2026-10-17T11:00:00Z", "2026-10-17T11:00:00Z");
+    for (const e of [...videoHistory(db, v1), ...listEdits(db).entries].filter((x) => x.id === "h9")) {
+      expect(e.description).toBe("Artists changed Айдын");
+      expect(changeText(e)).toBe("Айдын → Айдын, (unknown Artist)");
+      expect(JSON.stringify([e.description, changeText(e)])).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    }
   });
 });

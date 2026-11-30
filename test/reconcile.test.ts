@@ -8,8 +8,11 @@ import { openDb, type Db } from "../src/server/db";
 import { applyShared } from "../src/server/localCopy/apply";
 import { getMeta, listShelved, pendingShareIds, readSessionRecord, setPendingShare, SHARED_SCHEMA, writeSessionRecord } from "../src/server/localCopy/meta";
 import {
-  applyPlan, createReconcile, matchVideo, planCounts, planDiffs, planFor, planReconcile, sharedIndex, shelvedFor, type ReconcileVideo,
+  applyPlan, createReconcile, dropNoopShelved, matchVideo, planCounts, planDiffs, planFor, planReconcile, sharedIndex, shelvedFor, type ReconcileVideo,
 } from "../src/server/reconcile";
+import { mapNames } from "../src/shared/shelvedDiff";
+import { shelve } from "../src/server/localCopy/meta";
+import { insertArchiveArtist } from "./helpers/seed";
 import { createSync, SYNCED_SCHEMA_KEY } from "../src/server/sync";
 import type { SharedChanges, SharedChapterRow, SharedVideoArtistRow, SharedVideoRow } from "../src/shared/sharedRows";
 import { insertChapter, insertCopy, insertVideo, linkArtist, U } from "./helpers/seed";
@@ -229,6 +232,50 @@ describe("the Sync's clash step", () => {
     expect(db.query("SELECT COUNT(*) n FROM videos WHERE id = ?").get(L1)).toEqual({ n: 0 });
     expect(listShelved(db, SV1).length).toBe(4);
     expect(pendingShareIds(db)).toEqual([]); // the Sync queues nothing
+  });
+});
+
+describe("Artists of the same name are not shelved (#218)", () => {
+  test("pure: a Local Artist named like the Shared one loses nothing; another name still does", () => {
+    const names = mapNames({ songs: new Map(), versions: new Map(), artists: new Map([["local-1", "Alash"], ["art-1", "alash"], ["art-2", "Ondar"]]) });
+    const S = vid("S", { youtubeId: "yt", artistIds: ["art-1"] });
+    expect(shelvedFor(vid("L", { youtubeId: "yt", artistIds: ["local-1"] }), S, names).shelved).toEqual([]);
+    expect(shelvedFor(vid("L", { youtubeId: "yt", artistIds: ["local-1", "art-2"] }), S, names).shelved).toEqual([{ kind: "artists", artistIds: ["local-1", "art-2"] }]);
+    expect(planReconcile([vid("L", { youtubeId: "yt", artistIds: ["local-1"] })], [S], names).shelve).toEqual([]);
+  });
+
+  test("a fresh Sync: the Local Artist 'Local singer' meeting the archive Artist of that name shelves no Artists row", async () => {
+    const { db } = library();
+    const b = bundle();
+    b.tables!.artists = [{ id: ART, name: "Local Singer" } as never]; // the first (full) pull brings the archive Artists
+    const sync = createSync(db, { url: "http://archive.test", key: "k" }, { fetchImpl: mock(b).fetchImpl, warn: () => {} });
+    expect((await sync.request({ accessToken: TOKEN })).ok).toBe(true);
+    expect(listShelved(db, SV1).map((s) => s.payload.kind)).toEqual(["title", "type", "chapter"]);
+  });
+
+  test("an incremental batch: names of Artists already held here count too", () => {
+    const { db } = library();
+    insertArchiveArtist(db, { id: ART, name: "local singer" });
+    expect(planFor(db, bundle()).shelve.map((s) => s.payload.kind)).toEqual(["title", "type", "chapter"]);
+  });
+
+  test("existing no-op rows go (startup and every Sync); a row that still loses something stays", () => {
+    const db = openDb(":memory:", MIGRATIONS);
+    insertArchiveArtist(db, { id: ART, name: "Alash" });
+    insertArchiveArtist(db, { id: U(7002), name: "Ondar" });
+    db.exec(`INSERT INTO local_artist (id, name, created_at) VALUES ('${U(9001)}', 'Alash', '2026-01-01'), ('${U(9002)}', 'Kongar-ool', '2026-01-01')`);
+    const v = insertVideo(db, { title: "Shared", content_hash: "h" });
+    linkArtist(db, v, ART, 0);
+    linkArtist(db, v, U(7002), 1);
+    const noop = shelve(db, v, { kind: "artists", artistIds: [U(9001)] });
+    const reordered = shelve(db, v, { kind: "artists", artistIds: [U(7002), U(9001)] });
+    const real = shelve(db, v, { kind: "artists", artistIds: [U(9001), U(9002)] });
+    const title = shelve(db, v, { kind: "title", title: "Mine", titleLatin: null });
+    expect(dropNoopShelved(db)).toBe(2);
+    expect(listShelved(db).map((s) => s.id)).toEqual([real, title]);
+    expect(listShelved(db).map((s) => s.id)).not.toContain(noop);
+    expect(listShelved(db).map((s) => s.id)).not.toContain(reordered);
+    expect(dropNoopShelved(db)).toBe(0);
   });
 });
 

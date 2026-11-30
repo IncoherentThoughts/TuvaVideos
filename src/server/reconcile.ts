@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { changesSince, postgrestClient, TIMEOUT_CODE, TIMEOUT_LINE, tokenExp, whoami, type ArchiveCall, type ArchiveEndpoint, type RpcClient } from "../shared/archive";
 import type { VideoWhoami } from "../shared/archiveWire";
 import { NO_RECONCILE, type ReconcileCounts, type ReconcileResponse } from "../shared/reconcile";
-import { mapNames, videoDiffs, type DiffNames, type DiffNow, type VideoDiff } from "../shared/shelvedDiff";
+import { artistsAmong, mapNames, videoDiffs, type DiffNames, type DiffNow, type VideoDiff } from "../shared/shelvedDiff";
 import { schemaGateLine, type SessionRecord } from "../shared/session";
 import type { SharedChanges } from "../shared/sharedRows";
 import type { Db } from "./db";
@@ -142,17 +142,18 @@ export function typeIsOwn(v: Pick<ReconcileVideo, "type" | "typeOrigin">): boole
 /**
  * What a matched local Video loses to its Shared Video. Only link data that the Shared row does not already say is
  * shelved: an equal title, an empty, suggested or untouched default (`song`, or `other` before 2026-10-12) Type, no
- * Song, Artists all among the Shared ones, and Chapters the Shared Video has too lose nothing.
+ * Song, Artists all among the Shared ones, and Chapters the Shared Video has too lose nothing. Artists compare by
+ * name where `names` knows them (`artistsAmong`): a Local Artist and the Shared Artist of the same name are not a
+ * loss, or every such Video would shelve a row whose two sides read the same (#218).
  */
-export function shelvedFor(local: ReconcileVideo, shared: ReconcileVideo): ShelveResult {
+export function shelvedFor(local: ReconcileVideo, shared: ReconcileVideo, names?: DiffNames): ShelveResult {
   const out: ShelveResult = { shelved: [], stars: [], favoritesShelved: 0 };
   if (local.title.trim() !== shared.title.trim()) out.shelved.push({ kind: "title", title: local.title, titleLatin: local.titleLatin });
   if (typeIsOwn(local) && local.type !== shared.type) out.shelved.push({ kind: "type", type: local.type! });
   if ((local.songId != null || local.versionId != null) && (local.songId !== shared.songId || local.versionId !== shared.versionId)) {
     out.shelved.push({ kind: "song", songId: local.songId, versionId: local.versionId });
   }
-  const theirs = new Set(shared.artistIds);
-  if (local.artistIds.some((a) => !theirs.has(a))) out.shelved.push({ kind: "artists", artistIds: [...local.artistIds] });
+  if (!artistsAmong(local.artistIds, shared.artistIds, names)) out.shelved.push({ kind: "artists", artistIds: [...local.artistIds] });
   for (const c of [...local.chapters].sort((a, b) => a.startS - b.startS)) {
     const twin = shared.chapters.find((s) => sameChapter(c, s));
     if (twin) {
@@ -176,7 +177,7 @@ export interface ReconcilePlan {
 }
 
 /** Matches every local (Unshared) Video against the Shared set and says what each match shelves. Pure. */
-export function planReconcile(locals: ReconcileVideo[], shared: ReconcileVideo[]): ReconcilePlan {
+export function planReconcile(locals: ReconcileVideo[], shared: ReconcileVideo[], names?: DiffNames): ReconcilePlan {
   const idx = sharedIndex(shared);
   const plan: ReconcilePlan = { matches: [], shelve: [], stars: [], unknown: [], favoritesShelved: 0 };
   const rank = (k: MatchKey) => MATCH_ORDER.indexOf(k);
@@ -191,7 +192,7 @@ export function planReconcile(locals: ReconcileVideo[], shared: ReconcileVideo[]
   const starred = new Map<string, string>();
   for (const f of found) {
     plan.matches.push({ localId: f.local.id, sharedId: f.shared.id, by: f.by });
-    const r = shelvedFor(f.local, f.shared);
+    const r = shelvedFor(f.local, f.shared, names);
     for (const p of r.shelved) plan.shelve.push({ videoId: f.shared.id, payload: p });
     // Two local Videos starring one Shared Chapter: the earlier star stands.
     for (const s of r.stars) if (!starred.has(s.chapterId) || s.favoritedAt < starred.get(s.chapterId)!) starred.set(s.chapterId, s.favoritedAt);
@@ -275,7 +276,7 @@ export function planFor(db: Db, batch: SharedChanges): ReconcilePlan {
   if (!shared.length) return { matches: [], shelve: [], stars: [], unknown: localVideos(db, new Set()).map((v) => v.id), favoritesShelved: 0 };
   const idx = sharedIndex(shared);
   const matched = new Set(localVideos(db, new Set()).filter((l) => matchVideo(l, idx)).map((l) => l.id));
-  return planReconcile(localVideos(db, matched), shared);
+  return planReconcile(localVideos(db, matched), shared, batchNames(db, batch));
 }
 
 /** Names from the Local copy's views (archive, Proposed and local rows alike). */
@@ -299,6 +300,15 @@ export const diffNow = (v: ReconcileVideo): DiffNow & { videoTitle: string } => 
  */
 export function planDiffs(db: Db, plan: ReconcilePlan, batch: SharedChanges): VideoDiff[] {
   if (!plan.shelve.length) return [];
+  const shared = new Map(sharedVideos(batch).map((v) => [v.id, v]));
+  return videoDiffs(plan.shelve.map((s) => ({ videoId: s.videoId, value: s.payload })), (id) => {
+    const v = shared.get(id);
+    return v ? diffNow(v) : null;
+  }, batchNames(db, batch));
+}
+
+/** Names for a batch: its own rows first (a fresh machine holds none of the Shared rows yet), then the Local copy's. */
+export function batchNames(db: Db, batch: SharedChanges): DiffNames {
   const t = batch.tables ?? {};
   const songs = new Map<string, string>();
   const versions = new Map<string, string>();
@@ -309,12 +319,33 @@ export function planDiffs(db: Db, plan: ReconcilePlan, batch: SharedChanges): Vi
   for (const r of t.video_proposed_versions ?? []) versions.set(r.id, r.label);
   for (const r of t.artists ?? []) artists.set(String(r.id), String(r.name ?? r.id));
   for (const r of t.video_proposed_artists ?? []) artists.set(r.id, r.name);
-  const shared = new Map(sharedVideos(batch).map((v) => [v.id, v]));
-  const names = mapNames({ songs, versions, artists }, localNames(db));
-  return videoDiffs(plan.shelve.map((s) => ({ videoId: s.videoId, value: s.payload })), (id) => {
-    const v = shared.get(id);
-    return v ? diffNow(v) : null;
-  }, names);
+  return mapNames({ songs, versions, artists }, localNames(db));
+}
+
+/**
+ * Drops the Shelved Artists rows that lose nothing to the Video's Artists as they are now (`artistsAmong`): rows
+ * shelved before #218 by id alone, whose two sides name the same Artists, or rows a later Shared edit caught up with.
+ * Runs at startup and after every Sync's apply; returns how many went.
+ */
+export function dropNoopShelved(db: Db): number {
+  const rows = db.query("SELECT id, video_id, payload FROM shelved_edit WHERE kind = 'artists'").all() as { id: number; video_id: string; payload: string }[];
+  if (!rows.length) return 0;
+  const names = localNames(db);
+  const now = db.prepare("SELECT COALESCE(artist_id, proposed_artist_id) AS a FROM video_artists WHERE video_id = ? ORDER BY position");
+  const drop = db.prepare("DELETE FROM shelved_edit WHERE id = ?");
+  let n = 0;
+  for (const r of rows) {
+    let ids: unknown;
+    try {
+      ids = (JSON.parse(r.payload) as { artistIds?: unknown }).artistIds;
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(ids) || !ids.every((x) => typeof x === "string")) continue;
+    const theirs = (now.all(r.video_id) as { a: string }[]).map((x) => x.a);
+    if (artistsAmong(ids as string[], theirs, names)) n += drop.run(r.id).changes;
+  }
+  return n;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

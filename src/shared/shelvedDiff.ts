@@ -66,6 +66,25 @@ export function artistsText(ids: string[], names: DiffNames): string {
   return ids.length ? ids.map((id) => names.artist(id) ?? UNKNOWN).join(", ") : "No Artists";
 }
 
+/**
+ * An Artist as the drawer tells Artists apart: by its name (trimmed, spacing collapsed, case folded) when the name is
+ * known here, else by its id. A Local Artist and the Shared (archive or Proposed) Artist of the same name are one
+ * Artist to the person reading the diff, though their ids differ (#218).
+ */
+export function artistKey(id: string, names?: DiffNames): string {
+  const n = names?.artist(id);
+  return n && n.trim() ? `name:${n.trim().replace(/\s+/g, " ").toLowerCase()}` : `id:${id}`;
+}
+
+/**
+ * True when every local Artist is among the Shared ones once ids are normalised (`artistKey`): the local list then
+ * loses nothing to the Shared one, so it is not shelved, and a Shelved row saying so is a no-op (#218).
+ */
+export function artistsAmong(local: readonly string[], shared: readonly string[], names?: DiffNames): boolean {
+  const theirs = new Set(shared.map((id) => artistKey(id, names)));
+  return local.every((id) => theirs.has(artistKey(id, names)));
+}
+
 const typeText = (t: string | null) => (t && t.trim() ? t : "other");
 const titleText = (t: string) => (t.trim() ? t : "(no title)");
 

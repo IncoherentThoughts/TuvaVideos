@@ -282,7 +282,7 @@ export function createSync(db: Db, endpoint: ArchiveEndpoint, opts: SyncOptions 
         reconcileBatch(db, batch, { idsFreed: true }); // §2.3: an Unshared Video this batch's Shared Videos match takes the Shared row first (#149)
         const a = applyShared(db, batch, { idsFreed: true });
         dropNoopShelved(db); // #218: a Shelved Artists row the Shared Artists now cover says nothing
-        record =updateSessionRecord(db, userId, {
+        record = updateSessionRecord(db, userId, {
           // The server's watermark, never moved back: an empty pull answers `p_since` (watermark − 5 min), and keeping
           // that would walk the window back 5 minutes per Sync (a full refetch starts over from the server's).
           // Never past the archive's clock at this pull (SYNC-13).

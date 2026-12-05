@@ -564,18 +564,20 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const r = R.current
     if (!session.started) return
     const now = v.currentTime
-    r.lastPos = now
-    if (!throttle.current.busy) setT(now)
-    session.tickResume() // every 5 s while playing
+    // the Chapter loop first, before the playhead is shown past its end: there it would be in the next Chapter for one
+    // tick, and the lyrics (and the backdrop with them) would switch to that Chapter's Song and back
     const cl = S.current.clSpan
     if (cl) {
       if (abInside(cl, now) && now < cl.b) r.clArmed = true
       const back = !v.seeking ? abLoopTarget(cl, now, false, r.clArmed) : null
       if (back != null) {
-        seekTo(back, true) // the Chapter loop comes before the Entry's end (a Chapter Entry ends at the same place)
+        seekTo(back, true) // also before the Entry's end (a Chapter Entry ends at the same place)
         return
       }
     }
+    r.lastPos = now
+    if (!throttle.current.busy) setT(now)
+    session.tickResume() // every 5 s while playing
     const rg = S.current.range
     if (PL.current && rg?.end != null) {
       if (reachedEnd(rg, now)) {

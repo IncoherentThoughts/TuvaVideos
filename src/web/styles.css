@@ -58,7 +58,7 @@ kbd { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--
 .tab { white-space: nowrap; display: flex; align-items: center; padding: 0 12px; color: var(--fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tab:hover { color: var(--fg); }
 .tab.on { color: var(--fg); border-bottom-color: var(--accent); }
-.tab.off { opacity: .45; pointer-events: none; }
+.tab.off { color: var(--fg3); pointer-events: none; cursor: default; }
 .topright { min-width: 0; margin-left: auto; display: flex; align-items: center; gap: 12px; }
 .scan { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg2); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .scan .bar { width: 88px; height: 4px; background: var(--bg3); border-radius: var(--r-sm); overflow: hidden; }
@@ -81,6 +81,7 @@ html:root select.btn, html:root select.btn:hover:not(:disabled) { appearance: no
 .search:focus-within { border-color: var(--accent); }
 .search input { flex: 1; min-width: 20px; background: none; border: 0; outline: none; padding: 6px 4px; color: var(--fg); }
 .search input::-webkit-search-cancel-button { cursor: pointer; }
+.search input::placeholder { color: var(--fg3); }
 .fpill { --c: var(--accent); flex: none; display: inline-flex; align-items: center; gap: 2px; font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 500; line-height: 1; padding: 4px 2px 4px 8px; border-radius: var(--r); white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); border: 1px solid color-mix(in srgb, var(--c) 50%, transparent); cursor: default; }
 .fpill button { color: inherit; line-height: 1; padding: 0 4px; opacity: .75; }
 .fpill button:hover { opacity: 1; }

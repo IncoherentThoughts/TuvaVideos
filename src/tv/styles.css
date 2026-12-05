@@ -271,11 +271,11 @@ mark { background: color-mix(in srgb, var(--t3) 35%, transparent); color: var(--
 .pl-lyr .hd h2 .nm { min-width: 0; }
 /* a Local Song: the browser's bordered green word */
 .pl-lyr .hd h2 .loc { flex: none; font-size: var(--fs-xs); font-weight: 500; line-height: 1.5; padding: 0 8px; border-radius: var(--r-sm); color: var(--t4); border: 1px solid color-mix(in srgb, var(--t4) 70%, transparent); text-shadow: none; }
-/* the wall clock (spec 6.1): faint in the lyrics header so it never competes with the lyrics; over the paused video, boxed like the title */
-.wclock { flex: none; font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; }
-.pl-lyr .hd h2 .wclock.in-lyr { margin-left: auto; padding-left: 12px; color: var(--fg3); opacity: .6; text-shadow: none; }
+/* the wall clock (spec 6.1), shown while paused at the title's size: in the lyrics header a step dimmer than the Song's name; over the video, boxed like the title */
+.wclock { flex: none; font-size: var(--fs-lg); font-weight: 400; line-height: 1.2; white-space: nowrap; }
+.pl-lyr .hd h2 .wclock.in-lyr { margin-left: auto; padding-left: 16px; color: var(--fg2); }
 .pl-top.clk .meta { max-width: calc(100% - 240px); }
-.pl-top .wclock.on-vid { position: absolute; top: 36px; right: 48px; font-size: var(--fs-lg); line-height: 1.2; padding: 14px 22px; border-radius: var(--r-lg); background: var(--scrim-strong); color: var(--on-video); }
+.pl-top .wclock.on-vid { position: absolute; top: 36px; right: 48px; padding: 14px 22px; border-radius: var(--r-lg); background: var(--scrim-strong); color: var(--on-video); }
 .pl-lyr .hd .en { margin-top: 4px; font-size: var(--fs-sm); color: var(--fg2); text-shadow: 0 1px 2px var(--shadow); }
 .pl-lyr .pills { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .pl-lyr .pill { font-size: var(--fs-sm); border: 1px solid var(--line); border-radius: var(--r); padding: 2px 14px; color: var(--fg2); }

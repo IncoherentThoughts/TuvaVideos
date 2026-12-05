@@ -19,7 +19,7 @@ const cssPx = (el: HTMLElement, name: string, fallback: number): number => {
   return Number.isFinite(v) && v > 0 ? v : fallback
 }
 
-/** The wall clock (spec 6.1): top right of the lyrics column, and over the paused video when the column is not shown. */
+/** The wall clock (spec 6.1), shown while paused: top right of the lyrics column, else over the video. */
 export function WallClock({ cls }: { cls: string }) {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
@@ -73,6 +73,7 @@ export const LyricsColumn = memo(function LyricsColumn({
   at,
   still,
   ctl,
+  clock,
 }: {
   view: LyricsView
   poster: string | null
@@ -83,6 +84,8 @@ export const LyricsColumn = memo(function LyricsColumn({
   /** Hold the backdrop's frame (the OSD or a list is up); see backdropStill. */
   still: boolean
   ctl: { current: LyricsCtl | null }
+  /** Show the wall clock in the title row (the Video is paused). */
+  clock: boolean
 }) {
   const root = useRef<HTMLElement>(null)
   const lines = useRef<HTMLDivElement>(null)
@@ -131,7 +134,7 @@ export const LyricsColumn = memo(function LyricsColumn({
         <h2>
           <span class="nm">{view.songName}</span>
           {view.local && <span class="loc">local</span>}
-          <WallClock cls="in-lyr" />
+          {clock && <WallClock cls="in-lyr" />}
         </h2>
         {view.englishName && <div class="en">{view.englishName}</div>}
         {view.versions.length > 1 && (

@@ -867,6 +867,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           at={t}
           still={backdropStill(osdOn || scrub != null, z)}
           ctl={lyricsCtl}
+          clock={paused}
         />
       )}
     </div>

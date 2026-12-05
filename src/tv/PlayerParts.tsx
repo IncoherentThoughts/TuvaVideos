@@ -7,7 +7,7 @@ import type { StripDto } from "../shared/types"
 import { url } from "./data"
 import { Glow } from "./glow"
 import { LYR_SIZE, LYR_SIZE_MIN, clampPage, fitLyrics, pageLabel, paginate, type LyricsView } from "./lyrics"
-import { listOffset } from "./osd"
+import { listOffset, msToNextMinute, wallClock } from "./osd"
 import { SongMark } from "./ui"
 
 export interface LyricsCtl {
@@ -17,6 +17,16 @@ export interface LyricsCtl {
 const cssPx = (el: HTMLElement, name: string, fallback: number): number => {
   const v = parseFloat(getComputedStyle(el).getPropertyValue(name))
   return Number.isFinite(v) && v > 0 ? v : fallback
+}
+
+/** The wall clock (spec 6.1): top right of the lyrics column, and over the paused video when the column is not shown. */
+export function WallClock({ cls }: { cls: string }) {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const id = setTimeout(() => setNow(new Date()), msToNextMinute(now))
+    return () => clearTimeout(id)
+  }, [now])
+  return <div class={`wclock mono ${cls}`}>{wallClock(now)}</div>
 }
 
 /** Orbs flowing in the colours of the video around the playhead, then vignette, tint and grain (spec 6.2, glow.ts). */
@@ -121,6 +131,7 @@ export const LyricsColumn = memo(function LyricsColumn({
         <h2>
           <span class="nm">{view.songName}</span>
           {view.local && <span class="loc">local</span>}
+          <WallClock cls="in-lyr" />
         </h2>
         {view.englishName && <div class="en">{view.englishName}</div>}
         {view.versions.length > 1 && (

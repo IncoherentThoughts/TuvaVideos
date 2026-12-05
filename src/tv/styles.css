@@ -230,6 +230,7 @@ mark { background: color-mix(in srgb, var(--t3) 35%, transparent); color: var(--
 /* progress moves by transform, not width (the browser's polish pass) */
 .pl-bar .fill { left: 0; top: 0; bottom: 0; width: 100%; background: var(--accent); border-radius: var(--r-sm) 0 0 var(--r-sm); transform-origin: left; transform: scaleX(var(--p, 0)); }
 .pl-bar .tick { top: -4px; width: 3px; height: 16px; background: var(--t3); border-radius: 1px; z-index: 1; }
+.pl-bar .loop { top: -3px; bottom: -3px; border: 2px solid var(--accent); border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .pl-bar .rmark { top: -8px; width: 4px; height: 24px; margin-left: -2px; background: var(--fg); border-radius: 1px; z-index: 2; }
 /* the scrub preview (spec 6.3, #288): a layer as wide as the bar slid by transform alone, so a step repaints, never lays out */
 .pl-bar .scrub { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; transform: translateX(calc(var(--p, 0) * 100%)); z-index: 3; pointer-events: none; }

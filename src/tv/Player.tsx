@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { AudioState } from "../shared/audio"
 import type { ScriptKey } from "../shared/lyrics/types"
-import { clampTime, fmtClock } from "../shared/playerMath"
+import { abInside, abLoopTarget, chapterLoopSpan, clampTime, fmtClock } from "../shared/playerMath"
 import { stepFrom, type PlayingFrom } from "../shared/playingFrom"
 import { current, widenToVideo, type Playlist } from "../shared/playlist"
 import { ENDED_LABEL, entryRange, nextEntry, nextLabel, openAt, prevEntry, prevLabel, reachedEnd, resumeAllowed, seekWidens } from "../shared/playlistPlayer"
@@ -114,6 +114,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const [audioMode, setAudioMode] = useState<AudioMode>("none")
   const [resumeMark, setResumeMark] = useState<number | null>(null)
   const [scrub, setScrubState] = useState<ScrubPreview | null>(null) // the scrub preview (scrubPreview.ts): the video plays on
+  const [chLoop, setChLoop] = useState<string | null>(null) // Repeat: chapter (TV only): the looped Chapter's id, never kept
 
   // ---- mutable state that handlers read ----
   const R = useRef({
@@ -124,6 +125,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     ramp: null as SeekRamp | null,
     flatAt: null as number | null, // the last MediaRewind/FastForward step: a held one steps at the hold pace
     entryDone: false, // the Playlist Entry's end was handled once; cleared when the playhead is back inside it
+    clArmed: false, // the playhead has been inside the looped Chapter since the last user seek: reaching its end jumps back
     lastPos: 0,
     audio: null as Promise<AudioState | null> | null,
     audioStarted: false,
@@ -195,8 +197,10 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     currentQuality: Math.max(0, qualities.indexOf(quality)),
     scrubbing: scrub != null,
   }
-  const S = useRef({ video, copies, chapters, range, duration, playable, zctx })
-  S.current = { video, copies, chapters, range, duration, playable, zctx }
+  // Repeat: chapter (docs/tv-spec.md 6.7): the looped Chapter from its start to the next one's, else the Video's end
+  const clSpan = chLoop ? chapterLoopSpan(chapters, (c) => c.id, chLoop, duration) : null
+  const S = useRef({ video, copies, chapters, range, duration, playable, zctx, clSpan, curChapter, chLoop })
+  S.current = { video, copies, chapters, range, duration, playable, zctx, clSpan, curChapter, chLoop }
 
   // ---- the little things: OSD wake, flashes, badge ----
   const wake = () => {
@@ -282,6 +286,9 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const rg = S.current.range
     if (!internal && PL.current && rg && seekWidens(rg, c)) commitPl(widenToVideo(PL.current)) // past the Chapter Entry's end: a Video Entry now
     if (!internal) session.produced() // the user's seek: written
+    // a user seek re-judges the Chapter loop, as the browser's A-B loop: out of it playback is free, back in it loops again
+    const cl = S.current.clSpan
+    if (!internal && cl) R.current.clArmed = abInside(cl, c)
     R.current.seekTarget = c
     throttle.current.request(c, false)
     setT(c)
@@ -437,8 +444,13 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           if (res.pl !== PL.current) commitPl(res.pl)
           return say(res.label)
         }
-        const res = pressRepeat(PL.current)
+        const here = S.current.curChapter
+        const res = pressRepeat(PL.current, S.current.chLoop, here ? { id: here.id, title: here.title } : null)
         if (res.pl !== PL.current) commitPl(res.pl)
+        if (res.chLoop !== S.current.chLoop) {
+          setChLoop(res.chLoop)
+          R.current.clArmed = res.chLoop != null // turned on from inside the Chapter
+        }
         return say(res.label, 2600)
       }
       case "chapter": {
@@ -556,6 +568,17 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const r = R.current
     if (!session.started) return
     const now = v.currentTime
+    // the Chapter loop first, before the playhead is shown past its end: there it would be in the next Chapter for one
+    // tick, and the lyrics (and the backdrop with them) would switch to that Chapter's Song and back
+    const cl = S.current.clSpan
+    if (cl) {
+      if (abInside(cl, now) && now < cl.b) r.clArmed = true
+      const back = !v.seeking ? abLoopTarget(cl, now, false, r.clArmed) : null
+      if (back != null) {
+        seekTo(back, true) // also before the Entry's end (a Chapter Entry ends at the same place)
+        return
+      }
+    }
     r.lastPos = now
     if (!throttle.current.busy) setT(now)
     session.tickResume() // every 5 s while playing
@@ -568,6 +591,13 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   }
   E.current.onEnded = () => {
     const v = vid.current!
+    const cl = S.current.clSpan
+    if (cl && R.current.clArmed) {
+      // the last Chapter loops from the Video's end
+      seekTo(cl.a, true)
+      void v.play().catch(() => {})
+      return
+    }
     if (PL.current) return entryEnded()
     v.currentTime = 0 // Playing from: a Video opened this way loops itself (spec 4.4)
     void v.play().catch(() => {})
@@ -713,7 +743,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const osdOn = osdVisible({ now: Date.now(), wokeAt: awakeAt, paused: pinned, zonePinned: false })
   const listOpen = z === "chapters" || z === "copies" || z === "qualities"
   const topOn = osdOn && !listOpen
-  const faces = buttonFaces(pl)
+  const faces = buttonFaces(pl, clSpan != null, chapters.length > 0)
   const next = nextUp({
     t,
     durationS: duration,
@@ -827,6 +857,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
               {chapters.map((c) => (
                 <i key={c.id} class="tick" style={{ left: `${pct(c.startS, duration)}%` }} />
               ))}
+              {clSpan && <i class="loop" style={{ left: `${pct(clSpan.a, duration)}%`, width: `${pct(clSpan.b, duration) - pct(clSpan.a, duration)}%` }} />}
               {resumeMark != null && <i class="rmark" style={{ left: `${pct(resumeMark, duration)}%` }} title="Resume" />}
               <i class="fill" style={{ "--p": pct(t, duration) / 100 }} />
               {scrub && (

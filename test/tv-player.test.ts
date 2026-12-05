@@ -16,7 +16,7 @@ import { ORBS, SAMPLE_N, colorsAt, ease, frameColors, groundColor, orbColor, rgb
 import { actionFor, type TvAction } from "../src/tv/keys"
 import { LYR_W_MAX, LYR_W_MIN, clampPage, fitLyrics, lyricsView, nextScript, noLyricsReason, pageLabel, paginate, stripMarkers } from "../src/tv/lyrics"
 import { chapterLine, listOffset, msToNextMinute, nextUp, osdVisible, pct, wallClock } from "../src/tv/osd"
-import { buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen } from "../src/tv/playlistOps"
+import { NO_PLAYLIST_REPEAT, buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen } from "../src/tv/playlistOps"
 import { HOLD_REPEAT_MS, HOLD_TIERS, RAMP_S, REW_FF_S, heldSeekStep, holdStep, nextSeekStep, repeatDue, stepLabel, type SeekRamp } from "../src/tv/seekStep"
 import { HELD_GAP_MS, HeldKeys } from "../src/tv/input"
 import { focusableTags, infoTexts, playingFromText, tagGrid } from "../src/tv/tags"
@@ -451,6 +451,34 @@ describe("Playlist on the TV (spec 6.7)", () => {
     expect(buttonFaces(null).repeat).toEqual({ text: "Repeat: one", on: false, disabled: true })
     expect(buttonFaces(seq()).repeat).toEqual({ text: "Repeat: off", on: false, disabled: false })
     expect(buttonFaces(seq(undefined, { shuffled: true })).shuffle.on).toBe(true)
+  })
+
+  test("Repeat: chapter (TV only) follows one, loops the Chapter under the playhead, and is skipped outside a Chapter", () => {
+    const here = { id: "c2", title: "Second" }
+    // a Playlist: off → list → one → chapter → off; the Playlist's own Repeat stays "one" while a Chapter loops
+    let pl: Playlist | null = seq()
+    let ch: string | null = null
+    const seen: string[] = []
+    for (let i = 0; i < 4; i++) {
+      const r = pressRepeat(pl, ch, here)
+      pl = r.pl
+      ch = r.chLoop
+      seen.push(ch ? `chapter:${pl!.repeat}` : pl!.repeat)
+    }
+    expect(seen).toEqual(["list", "one", "chapter:one", "off"])
+    expect(pressRepeat(seq(undefined, { repeat: "one" }), null, here).label).toBe("Repeat: chapter · Second")
+    // no Chapter under the playhead: one → off as before
+    expect(pressRepeat(seq(undefined, { repeat: "one" }), null, null).pl!.repeat).toBe("off")
+    // Playing from: Video loops → chapter → Video loops
+    const on = pressRepeat(null, null, here)
+    expect(on).toEqual({ pl: null, chLoop: "c2", label: "Repeat: chapter · Second" })
+    expect(pressRepeat(null, "c2", here)).toEqual({ pl: null, chLoop: null, label: NO_PLAYLIST_REPEAT })
+    expect(pressRepeat(null, null, null).chLoop).toBeNull()
+    expect(buttonFaces(null, true).repeat).toEqual({ text: "Repeat: chapter", on: true, disabled: false })
+    // Playing from: greyed only when the Video has no Chapters to loop
+    expect(buttonFaces(null, false, true).repeat).toEqual({ text: "Repeat: one", on: false, disabled: false })
+    expect(buttonFaces(null, false, false).repeat.disabled).toBe(true)
+    expect(buttonFaces(seq(undefined, { repeat: "one" }), true).repeat.text).toBe("Repeat: chapter")
   })
 })
 

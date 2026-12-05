@@ -1,5 +1,6 @@
 // The Player's pieces (docs/tv-spec.md 6.1, 6.2, 6.5): the standalone lyrics column with its living backdrop, and the
 // vertical list the Chapters and the Copies share. Presentation only; the Player owns the state.
+import { memo } from "preact/compat"
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks"
 import { SCRIPTS } from "../shared/lyrics/scripts"
 import type { StripDto } from "../shared/types"
@@ -19,15 +20,27 @@ const cssPx = (el: HTMLElement, name: string, fallback: number): number => {
 }
 
 /** Orbs flowing in the colours of the video around the playhead, then vignette, tint and grain (spec 6.2, glow.ts). */
-function Backdrop({ poster, strip, durationS, at }: { poster: string | null; strip: StripDto | null; durationS: number | null; at: number }) {
+function Backdrop({ poster, strip, durationS, at, still }: { poster: string | null; strip: StripDto | null; durationS: number | null; at: number; still: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const time = useRef(at)
   time.current = at
+  const glow = useRef<Glow | null>(null)
+  const hold = useRef(still)
+  hold.current = still
   useEffect(() => {
     const g = new Glow(canvas.current!, strip?.url ?? poster ?? "", () => time.current)
+    glow.current = g
+    if (hold.current) g.pause()
     g.follow(strip, strip ? url(strip.url) : null, poster, durationS)
-    return () => g.stop()
+    return () => {
+      g.stop()
+      glow.current = null
+    }
   }, [strip?.url, poster, durationS])
+  useEffect(() => {
+    if (still) glow.current?.pause()
+    else glow.current?.resume()
+  }, [still])
   return (
     <div class="glow" aria-hidden="true">
       <canvas ref={canvas} />
@@ -42,12 +55,13 @@ function Backdrop({ poster, strip, durationS, at }: { poster: string | null; str
  * The lyrics column: Song title (a "local" pill beside it, the English name under it), Version pills, one Script, the lines without numbers, "page n of m".
  * Sized to its longest line measured unwrapped: 720 to 1060 px, the type 44 px (`--lyr-size`) shrinking to 34 px first.
  */
-export function LyricsColumn({
+export const LyricsColumn = memo(function LyricsColumn({
   view,
   poster,
   strip,
   durationS,
   at,
+  still,
   ctl,
 }: {
   view: LyricsView
@@ -56,6 +70,8 @@ export function LyricsColumn({
   durationS: number | null
   /** The playhead, which the backdrop's colours follow. */
   at: number
+  /** Hold the backdrop's frame (the OSD or a list is up); see backdropStill. */
+  still: boolean
   ctl: { current: LyricsCtl | null }
 }) {
   const root = useRef<HTMLElement>(null)
@@ -100,7 +116,7 @@ export function LyricsColumn({
   const tryHint = pageLabel(pg.page, pg.pages)
   return (
     <aside class="pl-lyr" ref={root} lang={view.lang} aria-label="Lyrics">
-      <Backdrop poster={poster} strip={strip} durationS={durationS} at={at} />
+      <Backdrop poster={poster} strip={strip} durationS={durationS} at={at} still={still} />
       <div class="hd">
         <h2>
           <span class="nm">{view.songName}</span>
@@ -139,7 +155,7 @@ export function LyricsColumn({
       <div class="pager">{tryHint}</div>
     </aside>
   )
-}
+})
 
 export interface ListRow {
   key: string | number

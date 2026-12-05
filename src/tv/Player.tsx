@@ -29,6 +29,7 @@ import { PlaybackSession, initialPlaybackState, type PlaybackState } from "../sh
 import { rememberServerName, tvSettings } from "./serverName"
 import { holdScreenSaver } from "./screenSaver"
 import { OSD_FADE_MS, chapterLine, nextUp, osdVisible, pct } from "./osd"
+import { backdropStill } from "./glow"
 import { LyricsColumn, PlList, type ListRow, type LyricsCtl } from "./PlayerParts"
 import { activePlaylist, buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen, setActivePlaylist } from "./playlistOps"
 import { libraryOrder } from "./rails"
@@ -811,6 +812,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           strip={video?.thumbnail?.strip ?? null}
           durationS={video?.durationS ?? duration}
           at={t}
+          still={backdropStill(osdOn, z)}
           ctl={lyricsCtl}
         />
       )}

@@ -16,6 +16,9 @@ export const TAU_S = 6
 export const RETARGET_MS = 500
 export const FRAME_MS = 33
 
+/** The backdrop holds still (spec 6.2 Cost) while the OSD is up, a list is open or a scrub is under way: any zone but the video's. */
+export const backdropStill = (osdOn: boolean, zone: string): boolean => osdOn || zone !== "video"
+
 /**
  * Which display refreshes to draw on: every n-th, n the refreshes nearest FRAME_MS (2 at 60 Hz, 4 at 120 Hz, 1 when the
  * page only gets 30), so the frames are evenly spaced. The refresh interval is a running average of the rAF steps.
@@ -69,6 +72,7 @@ export class Glow {
   private target: Shown | null = null
   private shown: Shown | null
   private raf = 0
+  private stopped = false
   private last = 0
   private retargetAt = 0
   private img: HTMLImageElement | null = null
@@ -168,7 +172,22 @@ export class Glow {
     this.canvas.classList.add("on")
   }
 
+  /** Stops drawing and leaves the last frame on the canvas; no rAF is scheduled until resume(). */
+  pause() {
+    if (!this.raf) return
+    cancelAnimationFrame(this.raf)
+    this.raf = 0
+  }
+
+  /** Carries on from the colours shown; `last` restarts so the easing does not jump over the pause. */
+  resume() {
+    if (this.raf || this.stopped) return
+    this.last = 0
+    this.raf = requestAnimationFrame(this.tick)
+  }
+
   stop() {
+    this.stopped = true
     cancelAnimationFrame(this.raf)
     if (this.img) this.img.onload = this.img.onerror = null
   }

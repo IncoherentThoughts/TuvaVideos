@@ -475,6 +475,9 @@ describe("Playlist on the TV (spec 6.7)", () => {
     expect(pressRepeat(null, "c2", here)).toEqual({ pl: null, chLoop: null, label: NO_PLAYLIST_REPEAT })
     expect(pressRepeat(null, null, null).chLoop).toBeNull()
     expect(buttonFaces(null, true).repeat).toEqual({ text: "Repeat: chapter", on: true, disabled: false })
+    // Playing from: greyed only when the Video has no Chapters to loop
+    expect(buttonFaces(null, false, true).repeat).toEqual({ text: "Repeat: one", on: false, disabled: false })
+    expect(buttonFaces(null, false, false).repeat.disabled).toBe(true)
     expect(buttonFaces(seq(undefined, { repeat: "one" }), true).repeat.text).toBe("Repeat: chapter")
   })
 })

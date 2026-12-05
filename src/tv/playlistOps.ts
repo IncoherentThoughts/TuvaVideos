@@ -74,11 +74,14 @@ export interface ButtonFace {
   disabled: boolean
 }
 
-/** What the Shuffle and Repeat buttons show; `chLoop`: a Chapter is looping (Repeat: chapter). */
-export function buttonFaces(pl: Playlist | null, chLoop = false): { shuffle: ButtonFace; repeat: ButtonFace } {
+/**
+ * What the Shuffle and Repeat buttons show; `chLoop`: a Chapter is looping (Repeat: chapter). With only Playing from,
+ * Repeat is greyed only when the Video has no Chapters (`hasChapters`): with them it reaches Repeat: chapter.
+ */
+export function buttonFaces(pl: Playlist | null, chLoop = false, hasChapters = false): { shuffle: ButtonFace; repeat: ButtonFace } {
   const r = repeatIcon(pl)
   return {
     shuffle: { text: pl ? (pl.shuffled ? "Shuffle: on" : "Shuffle: off") : "Shuffle", on: !!pl && pl.shuffled, disabled: false },
-    repeat: chLoop ? { text: "Repeat: chapter", on: true, disabled: false } : { text: `Repeat: ${r.mode}`, on: !r.disabled && r.mode !== "off", disabled: r.disabled },
+    repeat: chLoop ? { text: "Repeat: chapter", on: true, disabled: false } : { text: `Repeat: ${r.mode}`, on: !r.disabled && r.mode !== "off", disabled: r.disabled && !hasChapters },
   }
 }

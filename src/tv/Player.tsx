@@ -743,7 +743,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const osdOn = osdVisible({ now: Date.now(), wokeAt: awakeAt, paused: pinned, zonePinned: false })
   const listOpen = z === "chapters" || z === "copies" || z === "qualities"
   const topOn = osdOn && !listOpen
-  const faces = buttonFaces(pl, clSpan != null)
+  const faces = buttonFaces(pl, clSpan != null, chapters.length > 0)
   const next = nextUp({
     t,
     durationS: duration,

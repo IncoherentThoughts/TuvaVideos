@@ -46,11 +46,25 @@ export function pressShuffle(pl: Playlist | null, libraryIds: readonly string[],
   return { pl: started, label: shuffleStartLabel(started.entries.length), started: true }
 }
 
-/** Repeat cycles off → list → one; with only Playing from it says the Video loops and changes nothing. */
-export function pressRepeat(pl: Playlist | null): { pl: Playlist | null; label: string } {
-  if (!pl) return { pl, label: NO_PLAYLIST_REPEAT }
+/** The TV-only Chapter loop's wording (the browser loops a Chapter with `L` instead). */
+export const chapterLoopLabel = (title: string): string => `Repeat: chapter · ${title}`
+
+/**
+ * Repeat cycles off → list → one → chapter (TV only, docs/tv-spec.md 6.7); with only Playing from it goes Video loops →
+ * chapter → Video loops. "chapter" loops the Chapter the playhead is in (`here`) and is held by the Player, not the
+ * Playlist, whose Repeat stays "one" meanwhile; it is skipped when the playhead is in no Chapter. `chLoop` is the
+ * looped Chapter's id, or null.
+ */
+export function pressRepeat(pl: Playlist | null, chLoop: string | null = null, here: { id: string; title: string } | null = null): { pl: Playlist | null; chLoop: string | null; label: string } {
+  if (chLoop != null) {
+    if (!pl) return { pl, chLoop: null, label: NO_PLAYLIST_REPEAT }
+    const next = cycleRepeat(pl) // one → off
+    return { pl: next, chLoop: null, label: repeatLabel(next) }
+  }
+  if (here && (!pl || pl.repeat === "one")) return { pl, chLoop: here.id, label: chapterLoopLabel(here.title) }
+  if (!pl) return { pl, chLoop: null, label: NO_PLAYLIST_REPEAT }
   const next = cycleRepeat(pl)
-  return { pl: next, label: repeatLabel(next) }
+  return { pl: next, chLoop: null, label: repeatLabel(next) }
 }
 
 export interface ButtonFace {
@@ -60,11 +74,11 @@ export interface ButtonFace {
   disabled: boolean
 }
 
-/** What the Shuffle and Repeat buttons show. */
-export function buttonFaces(pl: Playlist | null): { shuffle: ButtonFace; repeat: ButtonFace } {
+/** What the Shuffle and Repeat buttons show; `chLoop`: a Chapter is looping (Repeat: chapter). */
+export function buttonFaces(pl: Playlist | null, chLoop = false): { shuffle: ButtonFace; repeat: ButtonFace } {
   const r = repeatIcon(pl)
   return {
     shuffle: { text: pl ? (pl.shuffled ? "Shuffle: on" : "Shuffle: off") : "Shuffle", on: !!pl && pl.shuffled, disabled: false },
-    repeat: { text: `Repeat: ${r.mode}`, on: !r.disabled && r.mode !== "off", disabled: r.disabled },
+    repeat: chLoop ? { text: "Repeat: chapter", on: true, disabled: false } : { text: `Repeat: ${r.mode}`, on: !r.disabled && r.mode !== "off", disabled: r.disabled },
   }
 }

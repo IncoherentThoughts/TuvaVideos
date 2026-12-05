@@ -114,9 +114,8 @@ export const LyricsColumn = memo(function LyricsColumn({
   return (
     <aside class="pl-lyr" ref={root} lang={view.lang} aria-label="Lyrics">
       <Backdrop poster={poster} strip={strip} durationS={durationS} time={time} still={still} />
-      {/* the foreground: grain, then the text, one layer over the canvas's (styles.css) */}
+      {/* the foreground: the text, one layer over the canvas's (styles.css) */}
       <div class="fg">
-      <div class="grain" />
       <div class="hd">
         <h2>
           <span class="nm">{view.songName}</span>

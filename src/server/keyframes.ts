@@ -1,6 +1,7 @@
 // The keyframe index of a Copy (spec 4.1): the timestamps the Player's keyframe seeks snap to, so a seek decodes one
 // frame instead of up to a whole GOP (about 5 s in this library). One ffprobe pass over the packets, no decode; made
-// lazily on the first play of a Copy (one job at a time) or ahead of time by `bun run index-keyframes`. Stored on
+// ahead of time by the Library Server (`indexAhead`, after the startup and after scans that add Copies) or by
+// `bun run index-keyframes`, and lazily on the first play of a Copy as the fallback (one job at a time). Stored on
 // `copy.keyframes` as little-endian uint32 milliseconds.
 import { join } from "node:path";
 import type { Config } from "./config";
@@ -55,7 +56,11 @@ interface CopyFile {
 }
 
 export class KeyframeIndex {
+  /** Plays go to the front, background (ahead-of-play) jobs to the back. */
   private queue: number[] = [];
+  private background = new Set<number>();
+  /** Progress of the ahead-of-play pass for the log: Copies queued by `indexAhead` and finished so far. */
+  private ahead = { total: 0, done: 0 };
   private inFlight = new Set<number>();
   private running = false;
   private stopping = false;
@@ -65,6 +70,9 @@ export class KeyframeIndex {
     private db: Db,
     private cfg: Pick<Config, "ffprobe" | "remuxDir">,
     private rootAvailable: (rootId: number) => boolean,
+    /** True while a Live stream is encoding: background jobs wait (a play's own request does not). */
+    private busy: () => boolean = () => false,
+    private pauseMs = 1000,
   ) {}
 
   private file(copyId: number): CopyFile | null {
@@ -100,19 +108,54 @@ export class KeyframeIndex {
     return { state: "indexing" };
   }
 
+  /** A play wants this Copy's index: it jumps ahead of every background job still waiting. */
   request(copyId: number) {
+    if (this.stopping) return;
+    if (this.inFlight.has(copyId)) {
+      const at = this.queue.indexOf(copyId);
+      if (at > 0) { this.queue.splice(at, 1); this.queue.unshift(copyId); }
+      this.background.delete(copyId);
+      return;
+    }
+    this.inFlight.add(copyId);
+    this.queue.unshift(copyId);
+    if (!this.running) void this.pump();
+  }
+
+  /** Ahead of play: queued behind everything else. */
+  private requestBackground(copyId: number) {
     if (this.stopping || this.inFlight.has(copyId)) return;
     this.inFlight.add(copyId);
+    this.background.add(copyId);
     this.queue.push(copyId);
     if (!this.running) void this.pump();
   }
 
+  /** The Copies `indexAll` and `indexAhead` index: no index, not missing, on an Available Root. Oldest first. */
+  pending(): number[] {
+    const rows = this.db.query("SELECT id, root_id FROM copy WHERE keyframes IS NULL AND missing_since IS NULL ORDER BY id").all() as { id: number; root_id: number }[];
+    return rows.filter((r) => this.rootAvailable(r.root_id)).map((r) => r.id);
+  }
+
+  /**
+   * Background: index every unindexed Copy on an Available Root, one at a time, without waiting for it. Called after
+   * the startup and after a scan that may have added Copies; a call while a pass runs only adds the new Copies.
+   */
+  indexAhead(): number {
+    const ids = this.pending().filter((id) => !this.inFlight.has(id));
+    if (!ids.length) return 0;
+    if (!this.ahead.total || this.ahead.done >= this.ahead.total) this.ahead = { total: 0, done: 0 };
+    this.ahead.total += ids.length;
+    log(`keyframes: indexing ${ids.length} Copies ahead of play`);
+    for (const id of ids) this.requestBackground(id);
+    return ids.length;
+  }
+
   /** Every unindexed Copy on a mounted Root, oldest first; resolves when the queue has drained. */
   async indexAll(onDone?: (copyId: number, ok: boolean, ms: number) => void): Promise<number> {
-    const rows = this.db.query("SELECT id, root_id FROM copy WHERE keyframes IS NULL AND missing_since IS NULL ORDER BY id").all() as { id: number; root_id: number }[];
-    const ids = rows.filter((r) => this.rootAvailable(r.root_id)).map((r) => r.id);
+    const ids = this.pending();
     this.onDone = onDone ?? null;
-    for (const id of ids) this.request(id);
+    for (const id of ids) this.requestBackground(id);
     while (this.running) await new Promise((r) => setTimeout(r, 200));
     this.onDone = null;
     return ids.length;
@@ -123,7 +166,13 @@ export class KeyframeIndex {
     this.running = true;
     try {
       while (!this.stopping && this.queue.length) {
+        // a Live stream is encoding: background jobs wait their turn, a play's request goes on
+        if (this.background.has(this.queue[0]!) && this.busy()) {
+          await new Promise((r) => setTimeout(r, this.pauseMs));
+          continue;
+        }
         const id = this.queue.shift()!;
+        const wasBackground = this.background.delete(id);
         const t0 = Date.now();
         let ok = false;
         try {
@@ -132,6 +181,10 @@ export class KeyframeIndex {
           log(`keyframes: copy ${id} failed: ${String((e as Error).message ?? e).slice(0, 200)}`);
         } finally {
           this.inFlight.delete(id);
+        }
+        if (wasBackground && this.ahead.total && !this.stopping) {
+          this.ahead.done++;
+          log(`keyframes: ahead of play ${this.ahead.done}/${this.ahead.total}${this.ahead.done >= this.ahead.total ? ", done" : ""}`);
         }
         this.onDone?.(id, ok, Date.now() - t0);
       }
@@ -181,6 +234,7 @@ export class KeyframeIndex {
   shutdown() {
     this.stopping = true;
     this.queue.length = 0;
+    this.background.clear();
     this.child?.kill("SIGKILL");
   }
 }

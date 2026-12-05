@@ -236,3 +236,67 @@ describe("keyframe index jobs", () => {
     expect((db.query("SELECT keyframes FROM copy WHERE id = 1").get() as any).keyframes).toBeNull();
   });
 });
+
+describe("keyframes ahead of play (#289)", () => {
+  test("a play's request jumps the queue of background jobs", async () => {
+    const { db, cfg, delay } = setup(4);
+    delay(3);
+    const k = new KeyframeIndex(db, cfg, () => true);
+    const order: number[] = [];
+    const all = k.indexAll((id) => order.push(id));
+    k.request(4); // a play, while copy 1 is already being probed
+    await all;
+    expect(order).toEqual([1, 4, 2, 3]);
+  });
+
+  test("a play asking for a Copy already queued in the background moves it to the front", async () => {
+    const { db, cfg, delay } = setup(4);
+    delay(3);
+    const k = new KeyframeIndex(db, cfg, () => true);
+    const order: number[] = [];
+    const all = k.indexAll((id) => order.push(id));
+    k.request(3);
+    await all;
+    expect(order).toEqual([1, 3, 2, 4]);
+  });
+
+  test("Copies on an unavailable Root are skipped, and so are missing ones and ones already indexed", async () => {
+    const { db, cfg } = setup(4);
+    db.query("INSERT INTO root (id, path, kind) VALUES (2, '/nowhere', 'local')").run();
+    db.query("UPDATE copy SET root_id = 2 WHERE id = 2").run();
+    db.query("UPDATE copy SET missing_since = 'x' WHERE id = 3").run();
+    db.query("UPDATE copy SET keyframes = ? WHERE id = 4").run(new Uint8Array([0, 0, 0, 0]));
+    const k = new KeyframeIndex(db, cfg, (rootId) => rootId === 1);
+    expect(k.pending()).toEqual([1]);
+    expect(k.indexAhead()).toBe(1);
+    await until(() => !(k as any).running);
+    expect(k.pending()).toEqual([]);
+    expect((db.query("SELECT keyframes FROM copy WHERE id = 2").get() as any).keyframes).toBeNull();
+  });
+
+  test("background jobs wait while a Live stream encodes; a play's request does not", async () => {
+    const { db, cfg } = setup(3);
+    let busy = true;
+    const k = new KeyframeIndex(db, cfg, () => true, () => busy, 20);
+    const has = (id: number) => (db.query("SELECT keyframes FROM copy WHERE id = ?").get(id) as any).keyframes !== null;
+    expect(k.indexAhead()).toBe(3);
+    await sleep(300);
+    expect([1, 2, 3].some(has)).toBe(false);
+    k.request(3);
+    await until(() => has(3));
+    expect(has(1) || has(2)).toBe(false);
+    busy = false;
+    await until(() => !(k as any).running);
+    expect([1, 2, 3].every(has)).toBe(true);
+  });
+
+  test("indexAhead adds only Copies not already queued, and shutdown stops a paused queue", async () => {
+    const { db, cfg } = setup(2);
+    const k = new KeyframeIndex(db, cfg, () => true, () => true, 20);
+    expect(k.indexAhead()).toBe(2);
+    expect(k.indexAhead()).toBe(0);
+    k.shutdown();
+    await until(() => !(k as any).running, 2000);
+    expect(k.pending()).toEqual([1, 2]);
+  });
+});

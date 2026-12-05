@@ -50,8 +50,11 @@ export async function startApp(cfg: Config, opts: { studio?: StudioOptions; quit
     fallback.enqueueScanJobs();
     thumbs.adoptSeed();
     thumbs.kick(true);
+    keyframes.indexAhead(); // a scan may have added Copies (spec 4.1)
   });
-  const keyframes = new KeyframeIndex(db, cfg, (id) => roots.isAvailable(id));
+  const live = new LiveStreams({ db, roots, ffmpeg: cfg.ffmpeg }); // home-server-spec 7: off with the Library Server, gone at exit
+  // background indexing waits while a Live stream encodes (spec 4.1)
+  const keyframes: KeyframeIndex = new KeyframeIndex(db, cfg, (id) => roots.isAvailable(id), () => live.streams().length > 0);
   // remount only: the Roots found at startup are not scanned (spec 3.2, 9); a passive server (a test preview on
   // the real library) scans only on an explicit Rescan
   let started = false;
@@ -84,7 +87,6 @@ export async function startApp(cfg: Config, opts: { studio?: StudioOptions; quit
   const handler = createHandler(services);
   tv.setHandler(handler);
   tv.setBundle(tvBundle);
-  const live = new LiveStreams({ db, roots, ffmpeg: cfg.ffmpeg }); // home-server-spec 7: off with the Library Server, gone at exit
   tv.setLive(live);
   services.live = live; // the desktop Player's quality pick (home-server-spec §7.1), the same two slots
   tv.onStop(() => live.stopAll());
@@ -96,6 +98,7 @@ export async function startApp(cfg: Config, opts: { studio?: StudioOptions; quit
   thumbs.adoptSeed();
   await roots.pollAll(); // availability only: nothing is scanned at startup
   started = true;
+  if (!cfg.passive) keyframes.indexAhead(); // spec 4.1: every Copy on an Available Root, in the background, after the Roots answered
   roots.start(10_000);
   services.serveOnLaunch?.applyAtLaunch(); // Serve on launch: the Library Server is up before the first tab
 

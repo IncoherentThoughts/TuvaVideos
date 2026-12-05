@@ -337,6 +337,31 @@ describe("zones (spec 6.3 to 6.5)", () => {
 const entries = (...ids: number[]) => ids.map((n) => ({ videoId: String(n) }))
 const seq = (es: Entry[] = entries(1, 2, 3), o: Partial<Playlist> = {}): Playlist => ({ ...startPlaylist(es, { source: "library", shuffled: false, startAt: 0 }), ...o })
 
+describe("zones while a scrub preview is up (spec 6.3)", () => {
+  const sc = (scrubbing: boolean): ZoneCtx => ctx({ scrubbing })
+  test("Enter on the video commits instead of toggling; Back cancels instead of leaving", () => {
+    const s = initialZone()
+    expect(reduceZone(s, "enter", sc(true)).fx).toEqual([{ t: "scrubCommit" }])
+    expect(reduceZone(s, "back", sc(true)).fx).toEqual([{ t: "scrubCancel" }])
+    expect(reduceZone(s, "enter", sc(false)).fx).toEqual([{ t: "toggle" }])
+    expect(reduceZone(s, "back", sc(false)).fx).toEqual([{ t: "leave" }])
+  })
+  test("Back cancels before it closes a zone; Enter in another zone keeps its meaning", () => {
+    const lyr = { ...initialZone(), zone: "lyrics" as const }
+    const r = reduceZone(lyr, "back", sc(true))
+    expect(r.state.zone).toBe("lyrics")
+    expect(r.fx).toEqual([{ t: "scrubCancel" }])
+    expect(reduceZone(lyr, "enter", sc(true)).fx).toEqual([{ t: "lyrics", on: "toggle" }])
+    expect(reduceZone(lyr, "back", sc(false)).state.zone).toBe("video")
+  })
+  test("the arrows and play/pause still mean the same while previewing", () => {
+    const s = initialZone()
+    expect(reduceZone(s, "right", sc(true)).fx).toEqual([{ t: "seek", dir: 1, kind: "ramp" }])
+    expect(reduceZone(s, "forward", sc(true)).fx).toEqual([{ t: "seek", dir: 1, kind: "flat" }])
+    expect(reduceZone(s, "playpause", sc(true)).fx).toEqual([{ t: "toggle" }])
+  })
+})
+
 describe("Playlist on the TV (spec 6.7)", () => {
   test("end-of-Entry advances; the last one with Repeat off ends, paused on the last frame", () => {
     let pl = seq()

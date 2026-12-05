@@ -4,7 +4,7 @@ import { useState } from "preact/hooks"
 import type { ComponentChildren } from "preact"
 import { tileForTime } from "../server/stripGeometry"
 import { artistSlot, fmtDuration, phColor } from "../web/ui"
-import type { ArtistDto, SongListDto, VideoDto, ChapterDto } from "../shared/types"
+import type { ArtistDto, SongListDto, VideoDto, ChapterDto, StripDto } from "../shared/types"
 import { url } from "./data"
 import type { Tile } from "./rails"
 
@@ -20,16 +20,21 @@ export function Poster({ video, posterOf, children }: { video: Pick<VideoDto, "i
   )
 }
 
+/** The CSS-sprite style that shows the scrub-strip frame at `t` in a box of the frame's shape. */
+export function stripSprite(strip: StripDto, durationS: number, t: number): Record<string, string> {
+  const tile = tileForTime(t, durationS, { frames: strip.frames, columns: strip.columns, rows: strip.rows })
+  const x = strip.columns > 1 ? (tile.column / (strip.columns - 1)) * 100 : 0
+  const y = strip.rows > 1 ? (tile.row / (strip.rows - 1)) * 100 : 0
+  return { backgroundImage: `url(${url(strip.url)})`, backgroundSize: `${strip.columns * 100}% ${strip.rows * 100}%`, backgroundPosition: `${x}% ${y}%` }
+}
+
 /** The scrub-strip frame at `t` (a CSS sprite), else the poster: a Chapter tile's picture. */
 export function StripFrame({ video, t }: { video: VideoDto; t: number }) {
   const strip = video.thumbnail?.strip
   if (!strip || !video.durationS) return <Poster video={video} />
-  const tile = tileForTime(t, video.durationS, { frames: strip.frames, columns: strip.columns, rows: strip.rows })
-  const x = strip.columns > 1 ? (tile.column / (strip.columns - 1)) * 100 : 0
-  const y = strip.rows > 1 ? (tile.row / (strip.rows - 1)) * 100 : 0
   return (
     <div class={`po${video.available ? "" : " unavail"}`}>
-      <div class="frame" style={{ backgroundImage: `url(${url(strip.url)})`, backgroundSize: `${strip.columns * 100}% ${strip.rows * 100}%`, backgroundPosition: `${x}% ${y}%` }} />
+      <div class="frame" style={stripSprite(strip, video.durationS, t)} />
     </div>
   )
 }

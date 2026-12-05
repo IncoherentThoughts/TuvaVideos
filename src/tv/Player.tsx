@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { AudioState } from "../shared/audio"
 import type { ScriptKey } from "../shared/lyrics/types"
-import { clampTime, fmtClock, keyframeSeekTarget } from "../shared/playerMath"
+import { clampTime, fmtClock } from "../shared/playerMath"
 import { stepFrom, type PlayingFrom } from "../shared/playingFrom"
 import { current, widenToVideo, type Playlist } from "../shared/playlist"
 import { ENDED_LABEL, entryRange, nextEntry, nextLabel, openAt, prevEntry, prevLabel, reachedEnd, resumeAllowed, seekWidens } from "../shared/playlistPlayer"
@@ -34,7 +34,8 @@ import { LyricsColumn, PlList, type ListRow, type LyricsCtl } from "./PlayerPart
 import { activePlaylist, buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen, setActivePlaylist } from "./playlistOps"
 import { libraryOrder } from "./rails"
 import type { Nav } from "./screen"
-import { REPEAT, SHUFFLE, SongMark } from "./ui"
+import { REPEAT, SHUFFLE, SongMark, stripSprite } from "./ui"
+import { SCRUB_COMMIT_MS, cancel as cancelScrub, commitTarget, step as scrubStep, type ScrubPreview } from "./scrubPreview"
 import { REW_FF_S, heldSeekStep, nextSeekStep, repeatDue, stepLabel, type SeekRamp } from "./seekStep"
 import { focusableTags, infoTexts, playingFromText } from "./tags"
 import { BUTTONS, initialZone, reduceZone, type Fx, type ZoneCtx, type ZoneState } from "./zones"
@@ -108,11 +109,14 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const [song, setSong] = useState<SongDto | null | undefined>(undefined)
   const [audioMode, setAudioMode] = useState<AudioMode>("none")
   const [resumeMark, setResumeMark] = useState<number | null>(null)
+  const [scrub, setScrubState] = useState<ScrubPreview | null>(null) // the scrub preview (scrubPreview.ts): the video plays on
 
   // ---- mutable state that handlers read ----
   const R = useRef({
     viewed: false, // one view per Player visit, the first time playback starts (spec 2.5)
-    seekTarget: null as number | null, // the last requested seek while in flight or queued: held keys step from it
+    seekTarget: null as number | null, // the last requested seek while in flight or queued: a new scrub preview starts from it
+    scrub: null as ScrubPreview | null,
+    scrubTimer: 0 as unknown as ReturnType<typeof setTimeout>,
     ramp: null as SeekRamp | null,
     flatAt: null as number | null, // the last MediaRewind/FastForward step: a held one steps at the hold pace
     entryDone: false, // the Playlist Entry's end was handled once; cleared when the playhead is back inside it
@@ -185,6 +189,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     currentCopy: Math.max(0, rows.findIndex((r) => r.playing)),
     qualityCount: qualities.length,
     currentQuality: Math.max(0, qualities.indexOf(quality)),
+    scrubbing: scrub != null,
   }
   const S = useRef({ video, copies, chapters, range, duration, playable, zctx })
   S.current = { video, copies, chapters, range, duration, playable, zctx }
@@ -212,6 +217,11 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     clearTimeout(r.badgeTimer)
     r.badgeTimer = setTimeout(() => setBadge(null), 900)
   }
+  const setScrub = (p: ScrubPreview | null) => {
+    R.current.scrub = p
+    if (!p) clearTimeout(R.current.scrubTimer)
+    setScrubState(p)
+  }
   const setZone = (z: ZoneState) => {
     ZS.current = z
     setZsState(z)
@@ -235,6 +245,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     if (!vid.current) return
     throttle.current.reset()
     R.current.seekTarget = null
+    setScrub(cancelScrub(R.current.scrub)) // a preview of the old Copy never lands on the new one
     setNeedsEnter(false)
     // a Live stream is the session's (it asks for the playlist first and starts it through `tvLiveElement`); this gives a file
     // the session polls the Keyframe index while the Copy is indexed (202): exact seeks until it arrives
@@ -254,18 +265,21 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   }
 
   // ---- seeking (spec 3.3) ----
-  /** `keyframe` snaps to the Copy's index once it has arrived (nearest to the target; `from` makes a relative seek always move). */
-  const seekTo = (to: number, mode: "exact" | "keyframe" = "exact", from?: number, throttled = false, internal = false) => {
+  /**
+   * An exact, unthrottled seek (the arrows preview instead and snap their one seek in `commitScrub`, #288). `internal`:
+   * not the user's (not written, no Entry widening). Any seek drops a scrub preview.
+   */
+  const seekTo = (to: number, internal = false) => {
+    if (R.current.scrub) setScrub(null)
     const v = vid.current
     if (!v || v.readyState === 0) return
     const dur = Number.isFinite(v.duration) ? v.duration : null
-    let c = clampTime(to, dur)
+    const c = clampTime(to, dur)
     const rg = S.current.range
     if (!internal && PL.current && rg && seekWidens(rg, c)) commitPl(widenToVideo(PL.current)) // past the Chapter Entry's end: a Video Entry now
     if (!internal) session.produced() // the user's seek: written
-    if (mode === "keyframe" && session.keyframes) c = clampTime(keyframeSeekTarget(c, session.keyframes, from), dur)
     R.current.seekTarget = c
-    throttle.current.request(c, throttled)
+    throttle.current.request(c, false)
     setT(c)
   }
   /** `held`: an auto-repeat of the key (input.ts), which keeps the rung and the hold pace instead of climbing (spec 6.3). */
@@ -283,9 +297,22 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       if (held && !repeatDue(R.current.flatAt, now)) return
       R.current.flatAt = now
     }
-    const base = R.current.seekTarget ?? v.currentTime // a held key steps from the seek already requested
-    seekTo(base + dir * stepS, "keyframe", base, true)
+    // the step moves the scrub preview, not the video (#288): one seek lands when the steps stop
+    const playhead = R.current.seekTarget ?? v.currentTime
+    const p = scrubStep(R.current.scrub, dir, stepS, now, playhead, durationNow())
+    setScrub(p)
+    clearTimeout(R.current.scrubTimer)
+    R.current.scrubTimer = setTimeout(() => E.current.commitScrub!(), SCRUB_COMMIT_MS)
     showBadge(stepLabel(dir, stepS))
+  }
+  /** The preview's one seek: keyframe-snapped from its origin, unthrottled (after the idle gap, or Enter at once). */
+  const commitScrub = () => {
+    const p = R.current.scrub
+    if (!p || !R.current.alive) return
+    setScrub(null)
+    const to = commitTarget(p, session.keyframes)
+    if (to != null) seekTo(to)
+    wake()
   }
 
   const toggle = () => {
@@ -305,7 +332,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       const s = entryStart(next, S.current.chapters)
       commitPl(s.pl)
       R.current.entryDone = false
-      seekTo(s.startS ?? 0, "exact", undefined, false, true)
+      seekTo(s.startS ?? 0, true)
       void vid.current?.play().catch(() => {})
       return
     }
@@ -326,7 +353,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     const m = nextEntry(cur, "end", S.current.playable)
     if (m.kind === "restart") {
       if (m.pl !== cur) commitPl(m.pl)
-      seekTo(S.current.range?.start ?? 0, "exact", undefined, false, true)
+      seekTo(S.current.range?.start ?? 0, true)
       r.entryDone = false
       void v.play().catch(() => {})
     } else if (m.kind === "ended") {
@@ -369,6 +396,8 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       case "play": return void vid.current?.play().catch(() => setNeedsEnter(true))
       case "pause": return vid.current?.pause()
       case "seek": return seekBy(fx.dir, fx.kind, held)
+      case "scrubCommit": return E.current.commitScrub!()
+      case "scrubCancel": return setScrub(cancelScrub(R.current.scrub))
       case "page": return lyricsCtl.current?.page(fx.dir)
       case "lyrics": {
         if (!hasLyrics) return say(reason ?? "No lyrics")
@@ -411,7 +440,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       case "chapter": {
         const c = S.current.chapters[fx.index]
         if (!c) return
-        seekTo(c.startS, "exact") // Chapters are exact
+        seekTo(c.startS) // Chapters are exact
         void vid.current?.play().catch(() => {})
         return
       }
@@ -541,8 +570,9 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   }
   E.current.writeResume = writeResume
   /** Follow another player's Resume position: seek there without writing it back (TV-8). */
-  E.current.adoptTo = (to: number) => seekTo(to, "exact", undefined, false, true)
+  E.current.adoptTo = (to: number) => seekTo(to, true)
   E.current.say = say
+  E.current.commitScrub = commitScrub
 
   // ---- mount: media listeners ----
   useEffect(() => {
@@ -626,7 +656,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
       r.alive = false
       session.leave() // leaving the Player writes the position; stale loads and the Keyframe poll stop
       clearInterval(poll)
-      for (const k of ["seekWrite", "flashTimer", "badgeTimer", "awakeTimer"] as const) clearTimeout(r[k])
+      for (const k of ["seekWrite", "flashTimer", "badgeTimer", "awakeTimer", "scrubTimer"] as const) clearTimeout(r[k])
       window.removeEventListener("pagehide", leave)
       document.removeEventListener("visibilitychange", vis)
       chain.current.dispose()
@@ -657,6 +687,14 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     }
   }, [targetId])
 
+  // the strip image, fetched as the Player opens so the first scrub preview has its thumbnail at once (#288)
+  const stripUrl = video?.thumbnail?.strip?.url ?? null
+  useEffect(() => {
+    if (!stripUrl) return
+    const img = new Image()
+    img.src = url(stripUrl)
+  }, [stripUrl])
+
   // the TV's screensaver stays off only while the Video plays (paused, failed or left: it may come on)
   const playing = !paused && phase === "ready"
   useEffect(() => {
@@ -680,6 +718,11 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   })
   const poster = video?.thumbnail ? url(video.thumbnail.poster) : null
   const tagLine = infoTexts(copy, audioTag(audioMode))
+  // the clock and the Chapter line follow a scrub preview; the fill, lyrics and backdrop follow the committed time
+  const shownT = scrub?.at ?? t
+  const strip = video?.thumbnail?.strip ?? null
+  const stripDur = video?.durationS ?? duration
+  const thumbStyle = scrub && strip && stripDur ? { ...stripSprite(strip, stripDur, scrub.at), aspectRatio: strip.frameWidth && strip.frameHeight ? `${strip.frameWidth} / ${strip.frameHeight}` : "16 / 9" } : null
 
   const chapterRows: ListRow[] = chapters.map((c, i) => ({
     key: c.id,
@@ -769,18 +812,27 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
 
         <div class={`pl-bar${osdOn ? " on" : ""}`}>
           <div class="row">
-            <span class="chap">{chapterLine(chapters, t, duration)}</span>
+            <span class="chap">{chapterLine(chapters, shownT, duration)}</span>
             <span class="sp" />
             {next && <span class="nextup">{next}</span>}
           </div>
           <div class="tm">
-            <span class="mono">{fmtClock(t)}</span>
+            <span class="mono">{fmtClock(shownT)}</span>
             <div class="bar">
               {chapters.map((c) => (
                 <i key={c.id} class="tick" style={{ left: `${pct(c.startS, duration)}%` }} />
               ))}
               {resumeMark != null && <i class="rmark" style={{ left: `${pct(resumeMark, duration)}%` }} title="Resume" />}
               <i class="fill" style={{ "--p": pct(t, duration) / 100 }} />
+              {scrub && (
+                <div class="scrub" style={{ "--p": pct(scrub.at, duration) / 100 }}>
+                  <div class="pv">
+                    {thumbStyle && <div class="thumb" style={thumbStyle} />}
+                    <span class="mono">{fmtClock(scrub.at)}</span>
+                  </div>
+                  <i class="mk" />
+                </div>
+              )}
             </div>
             <span class="mono">{fmtClock(duration)}</span>
           </div>
@@ -809,10 +861,10 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
         <LyricsColumn
           view={lview}
           poster={poster}
-          strip={video?.thumbnail?.strip ?? null}
-          durationS={video?.durationS ?? duration}
+          strip={strip}
+          durationS={stripDur}
           at={t}
-          still={backdropStill(osdOn, z)}
+          still={backdropStill(osdOn || scrub != null, z)}
           ctl={lyricsCtl}
         />
       )}

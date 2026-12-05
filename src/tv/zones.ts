@@ -39,6 +39,8 @@ export interface ZoneCtx {
   /** Rows of the quality list (Original and each size below the Copy's); 1 or less, there is nothing to pick. */
   qualityCount: number
   currentQuality: number
+  /** A scrub preview is up (scrubPreview.ts): Enter in the video zone commits it, Back anywhere cancels it. */
+  scrubbing?: boolean
 }
 
 export type Fx =
@@ -47,6 +49,10 @@ export type Fx =
   | { t: "pause" }
   /** Left/Right (`ramp`: the accelerating step) or Rewind/FastForward (`flat`: 60 s). */
   | { t: "seek"; dir: 1 | -1; kind: "ramp" | "flat" }
+  /** Enter while a scrub preview is up: seek there now. */
+  | { t: "scrubCommit" }
+  /** Back while a scrub preview is up: drop it, no seek. */
+  | { t: "scrubCancel" }
   | { t: "page"; dir: 1 | -1 }
   | { t: "lyrics"; on: boolean | "toggle" }
   | { t: "script" }
@@ -84,6 +90,11 @@ function openChapters(s: ZoneState, c: ZoneCtx): ZoneResult {
 
 /** The key table of the Player: zone by zone, then the keys that mean the same in every zone. */
 export function reduceZone(s: ZoneState, k: TvAction, c: ZoneCtx): ZoneResult {
+  // a scrub preview up: Back cancels it before it closes a zone or leaves; Enter on the video commits it (no toggle)
+  if (c.scrubbing) {
+    if (k === "back") return stay(s, { t: "scrubCancel" })
+    if (k === "enter" && s.zone === "video") return stay(s, { t: "scrubCommit" })
+  }
   // keys that mean the same everywhere
   switch (k) {
     case "playpause":

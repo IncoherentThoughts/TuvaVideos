@@ -231,6 +231,12 @@ mark { background: color-mix(in srgb, var(--t3) 35%, transparent); color: var(--
 .pl-bar .fill { left: 0; top: 0; bottom: 0; width: 100%; background: var(--accent); border-radius: var(--r-sm) 0 0 var(--r-sm); transform-origin: left; transform: scaleX(var(--p, 0)); }
 .pl-bar .tick { top: -4px; width: 3px; height: 16px; background: var(--t3); border-radius: 1px; z-index: 1; }
 .pl-bar .rmark { top: -8px; width: 4px; height: 24px; margin-left: -2px; background: var(--fg); border-radius: 1px; z-index: 2; }
+/* the scrub preview (spec 6.3, #288): a layer as wide as the bar slid by transform alone, so a step repaints, never lays out */
+.pl-bar .scrub { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; transform: translateX(calc(var(--p, 0) * 100%)); z-index: 3; pointer-events: none; }
+.pl-bar .scrub .mk { left: -3px; top: -10px; width: 6px; height: 28px; background: var(--fg); border-radius: var(--r-sm); box-shadow: 0 0 0 2px var(--scrim-strong); }
+.pl-bar .scrub .pv { position: absolute; left: 0; bottom: 30px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.pl-bar .scrub .thumb { width: 320px; border-radius: var(--r-lg); background-color: #000; background-repeat: no-repeat; box-shadow: 0 0 0 3px var(--fg), 0 8px 30px rgb(0 0 0 / .6); }
+.pl-bar .scrub .pv .mono { font-size: var(--fs-lg); font-weight: 600; color: var(--on-video); background: var(--scrim); padding: 4px 14px; border-radius: var(--r-sm); white-space: nowrap; }
 .pl-bar .btns { display: flex; gap: 14px; margin-top: 20px; }
 .pbtn { display: inline-flex; align-items: center; gap: 12px; font-size: var(--fs-sm); font-weight: 500; padding: 12px 26px; border-radius: var(--r); color: var(--fg); background: color-mix(in srgb, var(--bg3) 90%, transparent); }
 .pbtn svg { width: 26px; height: 26px; }

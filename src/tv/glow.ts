@@ -3,6 +3,8 @@
 // frames) is sampled once (hues.ts); every RETARGET_MS the colours at the playhead are blended from the frames around
 // it, and every frame the shown colours ease towards them (TAU_S), so neither playing, scrubbing nor reopening the
 // column ever cuts. The cost is a few gradients on a few thousand pixels about 30 times a second; no frame is shown.
+// The vignette, tint and edge fade are drawn into the same canvas (drawShade), so the column is two composited layers:
+// this canvas and the text over it (styles.css).
 // Frames are drawn every n-th display refresh (Cadence), not on a millisecond gate: a 33 ms gate against 60 Hz refreshes
 // 33.3 ms apart let any timestamp jitter push a frame to the next refresh, alternating 33 and 50 ms frames (a judder).
 import type { StripDto } from "../shared/types"
@@ -18,6 +20,60 @@ export const FRAME_MS = 33
 
 /** The backdrop holds still (spec 6.2 Cost) while the OSD is up, a list is open or a scrub is under way: any zone but the video's. */
 export const backdropStill = (osdOn: boolean, zone: string): boolean => osdOn || zone !== "video"
+
+/** The column's ground (`--well` in styles.css), used when the stylesheet's value cannot be read as #rrggbb. */
+export const WELL: Rgb = [13, 12, 11]
+/** The dark fade at the column's left edge, in CSS pixels (it meets the video's own fade). */
+export const EDGE_PX = 160
+
+/** `#rrggbb` (or `#rgb`) to Rgb; anything else gives `fallback`. Pure. */
+export function parseHex(css: string, fallback: Rgb = WELL): Rgb {
+  const s = css.trim()
+  const m6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(s)
+  if (m6) return [parseInt(m6[1]!, 16), parseInt(m6[2]!, 16), parseInt(m6[3]!, 16)]
+  const m3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s)
+  if (m3) return [parseInt(m3[1]! + m3[1]!, 16), parseInt(m3[2]! + m3[2]!, 16), parseInt(m3[3]! + m3[3]!, 16)]
+  return fallback
+}
+
+/**
+ * The vignette, tint and left-edge fade over the orbs, drawn into the canvas itself (they were three stacked
+ * full-column layers in the stylesheet, which the TV composited on every frame anything changed). `edge` is the fade's
+ * width as a fraction of the canvas. The gradients are smooth, so the tiny canvas stretched over the column loses nothing.
+ */
+export function drawShade(g: CanvasRenderingContext2D, well: Rgb, edge: number, w = W, h = H) {
+  g.globalCompositeOperation = "source-over"
+  // vignette: four elliptical fades towards the ground (top, bottom, left, right)
+  const ellipse = (cx: number, cy: number, rx: number, ry: number, a: number) => {
+    g.save()
+    g.translate(cx, cy)
+    g.scale(rx, ry)
+    const grad = g.createRadialGradient(0, 0, 0, 0, 0, 1)
+    grad.addColorStop(0, rgba(well, 0))
+    grad.addColorStop(1, rgba(well, a))
+    g.fillStyle = grad
+    g.fillRect(-cx / rx, -cy / ry, w / rx, h / ry)
+    g.restore()
+  }
+  ellipse(w / 2, 0, 0.7 * w, 0.6 * h, 0.2)
+  ellipse(w / 2, h, 0.7 * w, 0.6 * h, 0.2)
+  ellipse(0, h / 2, 0.4 * w, 0.8 * h, 0.16)
+  ellipse(w, h / 2, 0.4 * w, 0.8 * h, 0.16)
+  // tint: darker towards the foot
+  const tint = g.createLinearGradient(0, 0, 0, h)
+  tint.addColorStop(0, rgba(well, 0.13))
+  tint.addColorStop(1, rgba(well, 0.38))
+  g.fillStyle = tint
+  g.fillRect(0, 0, w, h)
+  // the left edge fades into the ground
+  if (edge > 0) {
+    const fade = g.createLinearGradient(0, 0, edge * w, 0)
+    fade.addColorStop(0, rgba(well, 1))
+    fade.addColorStop(1, rgba(well, 0))
+    g.fillStyle = fade
+    g.fillRect(0, 0, edge * w, h)
+  }
+}
 
 /**
  * Which display refreshes to draw on: every n-th, n the refreshes nearest FRAME_MS (2 at 60 Hz, 4 at 120 Hz, 1 when the
@@ -77,6 +133,8 @@ export class Glow {
   private retargetAt = 0
   private img: HTMLImageElement | null = null
   private cadence = new Cadence()
+  private well: Rgb = WELL
+  private edge = EDGE_PX / 720
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -86,6 +144,11 @@ export class Glow {
     canvas.width = W
     canvas.height = H
     this.g = canvas.getContext("2d")
+    // read once: the column is laid out (and sized) before the backdrop's effect runs
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(canvas) : null
+    this.well = parseHex(cs?.getPropertyValue("--well") ?? "")
+    const cw = canvas.clientWidth
+    this.edge = cw > 0 ? Math.min(1, EDGE_PX / cw) : EDGE_PX / 720
     this.shown = memory?.key === key ? copy(memory.shown) : null
     this.raf = requestAnimationFrame(this.tick)
   }
@@ -169,6 +232,7 @@ export class Glow {
       g.fillStyle = grad
       g.fillRect(0, 0, W, H)
     }
+    drawShade(g, this.well, this.edge)
     this.canvas.classList.add("on")
   }
 

@@ -96,6 +96,10 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   const copyId = ps.shownId
   const quality = ps.quality // Original on every play, never remembered (home-server-spec 7.1)
   const [t, setT] = useState(0)
+  // the committed playhead for the lyrics backdrop, read through a stable function so playing never re-renders the column
+  const tNow = useRef(0)
+  tNow.current = t
+  const [playhead] = useState(() => () => tNow.current)
   const [paused, setPaused] = useState(true)
   const [needsEnter, setNeedsEnter] = useState(false)
   const [zs, setZsState] = useState<ZoneState>(initialZone())
@@ -754,7 +758,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   }))
 
   return (
-    <div class={`screen pl${showLyrics ? " lyrics" : ""}${listOpen ? " listopen" : ""}`}>
+    <div class={`screen pl${showLyrics ? " lyrics" : ""}`}>
       <div class="pl-vid">
         <video key={gen} ref={vid} muted={muted()} playsInline preload="auto" />
         {phase !== "ready" && phase !== "loading" && (
@@ -864,7 +868,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           poster={poster}
           strip={strip}
           durationS={stripDur}
-          at={t}
+          time={playhead}
           still={backdropStill(osdOn || scrub != null, z)}
           ctl={lyricsCtl}
           clock={paused}

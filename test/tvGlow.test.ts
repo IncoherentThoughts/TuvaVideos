@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { Glow, backdropStill } from "../src/tv/glow"
+import { EDGE_PX, Glow, W, H, WELL, backdropStill, drawShade, parseHex } from "../src/tv/glow"
 
 test("backdrop holds still while the OSD is up or any zone but the video is focused", () => {
   expect(backdropStill(false, "video")).toBe(false)
@@ -32,6 +32,11 @@ afterEach(() => {
 const ctx = () => {
   const c: Record<string, unknown> = {
     createRadialGradient: () => ({ addColorStop() {} }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
     fillRect() {
       fills.push(String(c.fillStyle))
     },
@@ -112,4 +117,40 @@ test("no canvas draws while paused", () => {
   run(t + 1000, 6)
   expect(fills.length).toBeGreaterThan(drawn)
   glow.stop()
+})
+
+test("parseHex reads the stylesheet's #rrggbb and #rgb; anything else falls back to the well", () => {
+  expect(parseHex("#0d0c0b")).toEqual([13, 12, 11])
+  expect(parseHex(" #FFF ")).toEqual([255, 255, 255])
+  expect(parseHex("rgb(1 2 3)")).toEqual(WELL)
+  expect(parseHex("")).toEqual(WELL)
+})
+
+test("drawShade covers the whole canvas: four vignette fades, the tint, then the left edge", () => {
+  const rects: number[][] = []
+  const styles: unknown[] = []
+  let depth = 0
+  const g = {
+    globalCompositeOperation: "",
+    fillStyle: null as unknown,
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    save: () => void depth++,
+    restore: () => void depth--,
+    translate() {},
+    scale() {},
+    fillRect(x: number, y: number, w: number, h: number) {
+      rects.push([x, y, w, h])
+      styles.push(g.fillStyle)
+    },
+  }
+  drawShade(g as unknown as CanvasRenderingContext2D, WELL, EDGE_PX / 720)
+  expect(g.globalCompositeOperation).toBe("source-over")
+  expect(depth).toBe(0) // every transform undone
+  expect(rects.length).toBe(6)
+  // the tint fills the canvas; the edge fade spans EDGE_PX of a 720 px column
+  expect(rects[4]).toEqual([0, 0, W, H])
+  expect(rects[5]![2]).toBeCloseTo((EDGE_PX / 720) * W)
+  drawShade(g as unknown as CanvasRenderingContext2D, WELL, 0)
+  expect(rects.length).toBe(11) // no edge fade when its width is 0
 })

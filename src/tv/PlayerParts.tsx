@@ -7,7 +7,7 @@ import type { StripDto } from "../shared/types"
 import { url } from "./data"
 import { Glow } from "./glow"
 import { LYR_SIZE, LYR_SIZE_MIN, clampPage, fitLyrics, pageLabel, paginate, type LyricsView } from "./lyrics"
-import { listOffset } from "./osd"
+import { listOffset, msToNextMinute, wallClock } from "./osd"
 import { SongMark } from "./ui"
 
 export interface LyricsCtl {
@@ -19,16 +19,26 @@ const cssPx = (el: HTMLElement, name: string, fallback: number): number => {
   return Number.isFinite(v) && v > 0 ? v : fallback
 }
 
-/** Orbs flowing in the colours of the video around the playhead, then vignette, tint and grain (spec 6.2, glow.ts). */
-function Backdrop({ poster, strip, durationS, at, still }: { poster: string | null; strip: StripDto | null; durationS: number | null; at: number; still: boolean }) {
+/** The wall clock (spec 6.1), shown while paused: top right of the lyrics column, else over the video. */
+export function WallClock({ cls }: { cls: string }) {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const id = setTimeout(() => setNow(new Date()), msToNextMinute(now))
+    return () => clearTimeout(id)
+  }, [now])
+  return <div class={`wclock mono ${cls}`}>{wallClock(now)}</div>
+}
+
+/** Orbs flowing in the colours of the video around the playhead, vignette and tint, all in one canvas (spec 6.2, glow.ts). */
+function Backdrop({ poster, strip, durationS, time, still }: { poster: string | null; strip: StripDto | null; durationS: number | null; time: () => number; still: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const time = useRef(at)
-  time.current = at
+  const clock = useRef(time)
+  clock.current = time
   const glow = useRef<Glow | null>(null)
   const hold = useRef(still)
   hold.current = still
   useEffect(() => {
-    const g = new Glow(canvas.current!, strip?.url ?? poster ?? "", () => time.current)
+    const g = new Glow(canvas.current!, strip?.url ?? poster ?? "", () => clock.current())
     glow.current = g
     if (hold.current) g.pause()
     g.follow(strip, strip ? url(strip.url) : null, poster, durationS)
@@ -44,9 +54,6 @@ function Backdrop({ poster, strip, durationS, at, still }: { poster: string | nu
   return (
     <div class="glow" aria-hidden="true">
       <canvas ref={canvas} />
-      <div class="vig" />
-      <div class="tint" />
-      <div class="grain" />
     </div>
   )
 }
@@ -60,19 +67,22 @@ export const LyricsColumn = memo(function LyricsColumn({
   poster,
   strip,
   durationS,
-  at,
+  time,
   still,
   ctl,
+  clock,
 }: {
   view: LyricsView
   poster: string | null
   strip: StripDto | null
   durationS: number | null
-  /** The playhead, which the backdrop's colours follow. */
-  at: number
+  /** Reads the playhead, which the backdrop's colours follow: a stable function, so playing does not re-render the column. */
+  time: () => number
   /** Hold the backdrop's frame (the OSD or a list is up); see backdropStill. */
   still: boolean
   ctl: { current: LyricsCtl | null }
+  /** Show the wall clock in the title row (the Video is paused). */
+  clock: boolean
 }) {
   const root = useRef<HTMLElement>(null)
   const lines = useRef<HTMLDivElement>(null)
@@ -116,11 +126,14 @@ export const LyricsColumn = memo(function LyricsColumn({
   const tryHint = pageLabel(pg.page, pg.pages)
   return (
     <aside class="pl-lyr" ref={root} lang={view.lang} aria-label="Lyrics">
-      <Backdrop poster={poster} strip={strip} durationS={durationS} at={at} still={still} />
+      <Backdrop poster={poster} strip={strip} durationS={durationS} time={time} still={still} />
+      {/* the foreground: the text, one layer over the canvas's (styles.css) */}
+      <div class="fg">
       <div class="hd">
         <h2>
           <span class="nm">{view.songName}</span>
           {view.local && <span class="loc">local</span>}
+          {clock && <WallClock cls="in-lyr" />}
         </h2>
         {view.englishName && <div class="en">{view.englishName}</div>}
         {view.versions.length > 1 && (
@@ -153,6 +166,7 @@ export const LyricsColumn = memo(function LyricsColumn({
         )}
       </div>
       <div class="pager">{tryHint}</div>
+      </div>
     </aside>
   )
 })

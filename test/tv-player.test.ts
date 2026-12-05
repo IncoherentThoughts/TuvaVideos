@@ -15,7 +15,7 @@ import { Cadence } from "../src/tv/glow"
 import { ORBS, SAMPLE_N, colorsAt, ease, frameColors, groundColor, orbColor, rgbToHsl, stripColors, type FrameColors, type Rgb } from "../src/tv/hues"
 import { actionFor, type TvAction } from "../src/tv/keys"
 import { LYR_W_MAX, LYR_W_MIN, clampPage, fitLyrics, lyricsView, nextScript, noLyricsReason, pageLabel, paginate, stripMarkers } from "../src/tv/lyrics"
-import { chapterLine, listOffset, nextUp, osdVisible, pct } from "../src/tv/osd"
+import { chapterLine, listOffset, msToNextMinute, nextUp, osdVisible, pct, wallClock } from "../src/tv/osd"
 import { NO_PLAYLIST_REPEAT, buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen } from "../src/tv/playlistOps"
 import { HOLD_REPEAT_MS, HOLD_TIERS, RAMP_S, REW_FF_S, heldSeekStep, holdStep, nextSeekStep, repeatDue, stepLabel, type SeekRamp } from "../src/tv/seekStep"
 import { HELD_GAP_MS, HeldKeys } from "../src/tv/input"
@@ -886,5 +886,18 @@ describe("screensaver hold (Samsung webapis.appcommon)", () => {
       if (had) w.window = prev
       else delete w.window
     }
+  })
+})
+
+describe("wall clock", () => {
+  test("12-hour with am and pm, midnight and noon as 12", () => {
+    expect(wallClock(new Date(2026, 11, 4, 0, 5))).toBe("12:05 am")
+    expect(wallClock(new Date(2026, 11, 4, 9, 47))).toBe("9:47 am")
+    expect(wallClock(new Date(2026, 11, 4, 12, 0))).toBe("12:00 pm")
+    expect(wallClock(new Date(2026, 11, 4, 21, 3))).toBe("9:03 pm")
+  })
+  test("repaints on the minute", () => {
+    expect(msToNextMinute(new Date(2026, 11, 4, 21, 3, 0, 0))).toBe(60_000)
+    expect(msToNextMinute(new Date(2026, 11, 4, 21, 3, 59, 500))).toBe(500)
   })
 })

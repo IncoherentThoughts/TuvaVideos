@@ -61,3 +61,14 @@ export function listOffset(row: number, rowH: number, viewH: number, count: numb
 export function osdVisible(o: { now: number; wokeAt: number; paused: boolean; zonePinned: boolean }): boolean {
   return o.paused || o.zonePinned || o.now - o.wokeAt < OSD_FADE_MS
 }
+
+/** The wall clock (spec 6.1): 12-hour, "9:05 pm", "12:30 am". */
+export function wallClock(d: Date): string {
+  const h = d.getHours()
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`
+}
+
+/** Milliseconds until the next minute turns, so the clock repaints once a minute on the minute. */
+export function msToNextMinute(d: Date): number {
+  return 60_000 - (d.getSeconds() * 1000 + d.getMilliseconds())
+}

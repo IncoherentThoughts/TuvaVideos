@@ -30,7 +30,7 @@ import { rememberServerName, tvSettings } from "./serverName"
 import { holdScreenSaver } from "./screenSaver"
 import { OSD_FADE_MS, chapterLine, nextUp, osdVisible, pct } from "./osd"
 import { backdropStill } from "./glow"
-import { LyricsColumn, PlList, type ListRow, type LyricsCtl } from "./PlayerParts"
+import { LyricsColumn, PlList, WallClock, type ListRow, type LyricsCtl } from "./PlayerParts"
 import { activePlaylist, buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen, setActivePlaylist } from "./playlistOps"
 import { libraryOrder } from "./rails"
 import type { Nav } from "./screen"
@@ -773,7 +773,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           </div>
         )}
 
-        <div class={`pl-top${topOn ? " on" : ""}`}>
+        <div class={`pl-top${topOn ? " on" : ""}${paused && !showLyrics ? " clk" : ""}`}>
           <div class="meta">
           <div class="t1">{video?.title ?? ""}</div>
           <div class="tagrow">
@@ -801,6 +801,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           </div>
           <div class="from">{playingFromText(playingFrom, videoId, pl)}</div>
           </div>
+          {paused && !showLyrics && <WallClock cls="on-vid" />}
           {z === "lyrics" && (
             <div class="lyrband">
               <b>{showLyrics ? "◂ Lyrics" : "Lyrics ▸"}</b>
@@ -870,6 +871,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
           time={playhead}
           still={backdropStill(osdOn || scrub != null, z)}
           ctl={lyricsCtl}
+          clock={paused}
         />
       )}
     </div>

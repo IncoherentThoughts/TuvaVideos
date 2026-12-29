@@ -1,7 +1,7 @@
 // The pure half of a Live stream (docs/home-server-spec.md 7.2, docs/tv-spec.md 3.4): the full-length VOD playlist,
 // segment arithmetic, what a segment request does (serve, wait, restart), when the encoder pauses and what is pruned,
 // the plan (copy or encode, size, bitrate) and the ffmpeg command. No process or file is touched here.
-import { LIVE_COPYABLE_VIDEO, type TvDecision } from "../../shared/playbackProfile";
+import { TV_PROFILE, type PlaybackProfile, type TvDecision } from "../../shared/playbackProfile";
 import { LIVE_SEGMENT_S, liveSegmentStarts, shortEdge, type LiveQuality } from "../../shared/liveQuality";
 
 export const SEGMENT_S = LIVE_SEGMENT_S;
@@ -16,8 +16,6 @@ export const TV_MAX_SHORT_EDGE = 1080;
 /** Video bitrate per quality, kbit/s, capped at the source's own (home-server-spec 7.2). */
 export const LADDER_KBPS: Record<"1080" | "720" | "480", number> = { "1080": 8000, "720": 4000, "480": 1500 };
 export const AUDIO_KBPS = 160;
-/** Audio a TS segment carries as it is; any other is converted to AAC. */
-const COPYABLE_AUDIO = ["aac", "ac3", "eac3", "mp3"];
 
 export const segmentCount = (durationS: number): number => Math.max(1, Math.ceil(durationS / SEGMENT_S - 1e-9));
 
@@ -97,17 +95,18 @@ export interface LivePlan {
  * Copy mode when the video can go into the segments as it is (only the container or audio is wrong) and no smaller
  * size was picked; encode mode otherwise: at the picked size, or, for Original, at the source's size capped at the
  * player's largest (`maxShortEdge`). A picked size at or above the source's is Original: nothing is scaled up.
+ * `profile.liveCopy` is what the segments may carry as it is for this player.
  */
-export function planLive(src: LiveSource, q: LiveQuality, maxShortEdge = TV_MAX_SHORT_EDGE): LivePlan {
+export function planLive(src: LiveSource, q: LiveQuality, maxShortEdge = TV_MAX_SHORT_EDGE, profile: PlaybackProfile = TV_PROFILE): LivePlan {
   const edge = shortEdge(src.width, src.height);
   const portrait = !!(src.width && src.height && src.height > src.width);
   const picked = q === "orig" ? null : Number(q);
   const smaller = picked != null && (edge == null || picked < edge) ? picked : null;
   const v = src.videoCodec?.toLowerCase() ?? null;
-  const copyable = src.decision.video !== "transcode" && v != null && LIVE_COPYABLE_VIDEO.includes(v) && (edge == null || edge <= maxShortEdge);
+  const copyable = src.decision.video !== "transcode" && v != null && profile.liveCopy.video.includes(v) && (edge == null || edge <= maxShortEdge);
   const a = src.audioCodec?.toLowerCase() ?? null;
   if (smaller == null && copyable) {
-    return { mode: "copy", shortEdge: null, videoKbps: null, audio: a == null ? "none" : COPYABLE_AUDIO.includes(a) && src.decision.audio !== "transcode" ? "copy" : "aac", portrait };
+    return { mode: "copy", shortEdge: null, videoKbps: null, audio: a == null ? "none" : profile.liveCopy.audio.includes(a) && src.decision.audio !== "transcode" ? "copy" : "aac", portrait };
   }
   const target = Math.min(smaller ?? edge ?? maxShortEdge, maxShortEdge);
   const rung = target > 720 ? LADDER_KBPS["1080"] : target > 480 ? LADDER_KBPS["720"] : LADDER_KBPS["480"];

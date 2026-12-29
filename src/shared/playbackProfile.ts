@@ -12,7 +12,7 @@ export interface TvDecision {
 }
 
 export interface PlaybackProfile {
-  /** Bump when the table changes: every Copy judged under an older version is judged again. */
+  /** Bump when the table changes: every Copy judged under an older version is judged again (TV_PROFILE, the stored one). */
   version: number;
   rules: Record<string, { video: string[]; audio: string[] }>;
   limits: {
@@ -20,6 +20,8 @@ export interface PlaybackProfile {
     /** Highest frame rate per video codec. */
     fps: Record<string, number>;
   };
+  /** What a Live stream copies into its MPEG-TS segments as it is; other video is re-encoded to h264, other audio to AAC. */
+  liveCopy: { video: string[]; audio: string[] };
 }
 
 const MAIN = { video: ["h264", "hevc", "vp9", "av1"], audio: ["aac", "ac3", "eac3", "opus", "vorbis", "mp3"] };
@@ -30,7 +32,25 @@ export const TV_PROFILE: PlaybackProfile = {
   version: 2,
   rules: { mkv: MAIN, mp4: MAIN, mov: MAIN, m4v: MAIN, webm: { video: ["vp9", "av1"], audio: ["opus", "vorbis"] } },
   limits: { longEdge: 4096, fps: { h264: 60, hevc: 120, vp9: 60, av1: 120 } },
+  liveCopy: { video: ["h264", "hevc"], audio: ["aac", "ac3", "eac3", "mp3"] },
 };
+
+const GOOGLE_MP4 = { video: ["h264", "vp9", "av1"], audio: ["aac", "mp3", "opus"] };
+
+/**
+ * The Google TV app (a WebView): a cautious starting point, to be widened once the TV is measured (#312). MKV, HEVC,
+ * AC3 and EAC3 go through a Live stream, whose segments hls.js reads: h264 with AAC or MP3 only. Never stored: judged
+ * per request.
+ */
+export const GOOGLE_TV_PROFILE: PlaybackProfile = {
+  version: 1,
+  rules: { mp4: GOOGLE_MP4, m4v: GOOGLE_MP4, mov: GOOGLE_MP4, webm: { video: ["vp9", "av1"], audio: ["opus", "vorbis"] } },
+  limits: { longEdge: 4096, fps: { h264: 60, vp9: 60, av1: 60 } },
+  liveCopy: { video: ["h264"], audio: ["aac", "mp3"] },
+};
+
+/** The profile of a TV by the model its shell sends in `X-Tuva-TV`: `Google TV …`, else Samsung/LG. */
+export const profileForModel = (model: string | null | undefined): PlaybackProfile => (model?.startsWith("Google TV") ? GOOGLE_TV_PROFILE : TV_PROFILE);
 
 export interface CopyFacts {
   /** File extension without the dot, any case. */
@@ -46,12 +66,9 @@ export interface CopyFacts {
 /** ffprobe sometimes reports a time base (1000, 90000) as r_frame_rate for variable-rate files; such a value says nothing. */
 const BOGUS_FPS = 240;
 
-/** Video a Live stream can copy into its MPEG-TS segments; anything else it re-encodes (home-server-spec 7.1). */
-export const LIVE_COPYABLE_VIDEO = ["h264", "hevc"];
-
 /**
  * Video: `directplay` when the profile plays it from this extension; `copy` when only the container is wrong and the
- * Live stream can copy the video into its segments (h264, hevc within the limits); `transcode` for everything else
+ * Live stream can copy the video into its segments (the profile's `liveCopy`, within the limits); `transcode` for everything else
  * (an unplayable or unknown codec, a long edge or frame rate over the limit): the Live stream re-encodes it.
  */
 export function decideTvPlayback(f: CopyFacts, profile: PlaybackProfile): TvDecision {
@@ -78,7 +95,7 @@ export function decideTvPlayback(f: CopyFacts, profile: PlaybackProfile): TvDeci
     reasons.push(`extension .${ext || "?"} is not in the TV profile`);
     const limit = v != null ? overLimit() : null;
     const played = v != null && Object.values(profile.rules).some((r) => r.video.includes(v));
-    video = played && LIVE_COPYABLE_VIDEO.includes(v!) && !limit ? "copy" : "transcode";
+    video = played && profile.liveCopy.video.includes(v!) && !limit ? "copy" : "transcode";
     if (v == null) reasons.push("no video codec known");
     else if (limit) reasons.push(limit);
     else if (video === "transcode") reasons.push(`video ${v} cannot be copied into a Live stream`);

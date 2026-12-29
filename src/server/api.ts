@@ -20,7 +20,7 @@ import { computerName } from "./libraryServerHealth";
 import type { HomeIndexChapter } from "../shared/homeIndex";
 import type { ServeOnLaunch } from "./serveOnLaunch";
 import { factsOfRow, parseDecision } from "./tvJudge";
-import { isMacRequest, isTvRequest } from "./tvRequest";
+import { isMacRequest, isTvRequest, tvProfile } from "./tvRequest";
 import { homeUpstream, proxyHome } from "./homeProxy";
 import { decideTvPlayback, fallbackFacts, TV_PROFILE, tvOrder } from "../shared/playbackProfile";
 import { deleteVideo, removeCopies } from "./deleteVideo";
@@ -176,8 +176,10 @@ export function createHandler(s: Services) {
   const homeSync = (s.homeSync ??= s.home ? new HomeSync({ db: s.db, home: s.home, machine: computerName }) : undefined) ?? null;
   const meRoute = createMeRoutes({ db: s.db, dataDir: s.cfg.dataDir, machine: computerName, sync: () => homeSync });
   const tvJson = (c: CopyDbRow): TvCopyDto => {
-    const decision = parseDecision(c.tv_playback);
-    const fb = c.fallback_file ? decideTvPlayback(fallbackFacts(factsOfRow(c), c.playback, c.fallback_file), TV_PROFILE) : null;
+    const profile = tvProfile();
+    // the stored decision is TV_PROFILE's; another TV's is judged per request
+    const decision = profile === TV_PROFILE ? parseDecision(c.tv_playback) : decideTvPlayback(factsOfRow(c), profile);
+    const fb = c.fallback_file ? decideTvPlayback(fallbackFacts(factsOfRow(c), c.playback, c.fallback_file), profile) : null;
     return { decision, order: tvOrder(decision, fb) };
   };
 

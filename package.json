@@ -24,6 +24,7 @@
     "tv-prototype": "bun tv/home-prototype/serve.ts",
     "tv-install": "bun scripts/tv-install.ts",
     "lg-install": "bun scripts/lg-install.ts",
+    "gtv-install": "bun scripts/gtv-install.ts",
     "seed-shared": "bun scripts/seed-shared.ts"
   },
   "bin": {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the shell's background, so nothing flashes white before the page draws -->
+    <style name="Tv" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/bg</item>
+    </style>
+    <color name="bg">#1f1e1d</color>
+</resources>

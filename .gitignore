@@ -8,3 +8,5 @@ coverage/
 .env*
 # per machine: the TV that tv-install targets (template: tv/shell/tv.example.json)
 tv/shell/tv.json
+# gtv-install output (the signing key is outside the repo)
+tv/android/build/

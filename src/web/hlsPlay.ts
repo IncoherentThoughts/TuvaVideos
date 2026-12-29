@@ -1,5 +1,5 @@
-// A Live stream in the desktop Player (home-server-spec 7.1, 7.2): the browser's own HLS when the element answers
-// `canPlayType('application/vnd.apple.mpegurl')`, else hls.js, bundled into app.js (no CDN). The light build: no
+// A Live stream in the desktop Player, and in the TV Player on Google TV (home-server-spec 7.1, 7.2): the browser's own HLS when the element answers
+// `canPlayType('application/vnd.apple.mpegurl')`, else hls.js, bundled into app.js and tv.js (no CDN). The light build: no
 // subtitles, alternate audio or DRM, none of which a Live stream has. The worker is off, so nothing is fetched
 // from a blob URL or a separate file; one stream's transmuxing on the main thread is light.
 import Hls from "hls.js/light";
@@ -14,11 +14,12 @@ export interface LiveSource {
 
 /**
  * Plays the HLS playlist `url` in `v` from `startS`. `onFatal` is hls.js giving up (its media element raises no
- * `error` for a failed segment); a native one fails through the element's `error` event as a file does. Null: this
- * browser plays HLS neither way.
+ * `error` for a failed segment), `network` when it is loading that failed; a native one fails through the element's
+ * `error` event as a file does. `hlsJsOnly`: never the browser's own HLS, whatever it claims (the Google TV WebView).
+ * Null: this browser plays HLS neither way.
  */
-export function attachLive(v: HTMLVideoElement, url: string, startS: number, onFatal: (status: number | null) => void): LiveSource | null {
-  const mode = hlsMode(v.canPlayType("application/vnd.apple.mpegurl"), Hls.isSupported());
+export function attachLive(v: HTMLVideoElement, url: string, startS: number, onFatal: (status: number | null, network: boolean) => void, hlsJsOnly = false): LiveSource | null {
+  const mode = hlsMode(hlsJsOnly ? "" : v.canPlayType("application/vnd.apple.mpegurl"), Hls.isSupported());
   if (mode === "native") {
     v.src = url;
     v.load();
@@ -35,7 +36,7 @@ export function attachLive(v: HTMLVideoElement, url: string, startS: number, onF
   hls.on(Hls.Events.ERROR, (_e, d) => {
     if (!d.fatal || dead) return;
     dead = true;
-    onFatal(d.response?.code ?? null);
+    onFatal(d.response?.code ?? null, d.type === Hls.ErrorTypes.NETWORK_ERROR);
   });
   hls.loadSource(url);
   hls.attachMedia(v);

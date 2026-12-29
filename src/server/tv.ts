@@ -8,11 +8,12 @@ import type { Config } from "./config";
 import type { Db } from "./db";
 import { log } from "./log";
 import { FRAME_HEADERS } from "./localOnly";
-import { markMacRequest, markTvRequest } from "./tvRequest";
+import { markMacRequest, markTvRequest, withTvProfile } from "./tvRequest";
 import { excludeNotHere, matchTvRoute, notHereVideoIds, stripPaths, tvListOf } from "./tvRoutes";
 import type { TvBundle } from "./web";
 import type { LiveStreams } from "./live/streams";
 import type { ApprovedDeviceDto, TvStateDto } from "../shared/types";
+import { profileForModel, TV_PROFILE, type PlaybackProfile } from "../shared/playbackProfile";
 import { appVersion, computerName, healthBody, LIBRARY_SERVER_NAME } from "./libraryServerHealth";
 import type { Roots } from "./roots";
 import { isTailscaleAddress, type TailscaleCheck } from "./tailscale";
@@ -244,6 +245,15 @@ export class TvServer {
   }
 
   /**
+   * The Playback profile of the device at `ip`: by its stored model (the TV UI's own requests carry no `X-Tuva-TV`,
+   * only the shell's discovery does), else by the header. A Mac is always TV_PROFILE (its browser branch decides).
+   */
+  private profileOf(ip: string, header: string | null): PlaybackProfile {
+    const row = this.deps.db.query("SELECT kind, model FROM approved_device WHERE ip = ?").get(ip) as { kind: "tv" | "mac"; model: string | null } | null;
+    return row?.kind === "mac" ? TV_PROFILE : profileForModel(row?.model ?? header);
+  }
+
+  /**
    * §3.1: a Tailscale address of this Mac's own Tailscale user becomes an Approved device on sight (`via = 'tailscale'`).
    * With `tailscaleOwn` under `TUVA_TV_LOOPBACK=1` (smoke runs with a stubbed CLI only) loopback and this Mac's LAN
    * addresses are looked up too, so the stub can stand in for the tailnet between two test machines on one Mac.
@@ -343,6 +353,8 @@ export class TvServer {
       db.query("UPDATE approved_device SET last_seen_at = ?, model = COALESCE(?, model) WHERE ip = ?").run(new Date(now).toISOString(), model, ip);
       this.seenWritten.set(ip, now);
     }
+    // a changed model is stored at once: the Playback profile of the header-less requests that follow depends on it
+    if (model) db.query("UPDATE approved_device SET model = ? WHERE ip = ? AND model IS NOT ?").run(model, ip, model);
     // a Mac polling its approvals (every 5 s, §3.2) is seen, not "talking": the button keeps its own state
     // the same for its home index fetches (§5.1) and the posters of the Home Server's own Videos (§5.2)
     if (path === "/api/approvals" || path.startsWith("/api/approvals/") || path === "/api/home/index" || path.startsWith("/api/me/") || (path.startsWith("/thumbs/") && this.kindOf(ip) === "mac")) return;
@@ -417,11 +429,12 @@ export class TvServer {
     // §2.3: the home index is for Approved Macs only
     if (route.kind === "mac" && this.kindOf(ip) !== "mac") return json({ error: "Approved Macs only" }, 403);
     if (route.kind === "ui") return this.ui(path);
-    if (route.kind === "live") return this.live ? this.live.serve(req, ip, this.activity?.model ?? ip) : json({ error: "Live streams are not set up" }, 404);
+    const profile = this.profileOf(ip, model);
+    if (route.kind === "live") return this.live ? this.live.serve(req, ip, this.activity?.model ?? ip, profile) : json({ error: "Live streams are not set up" }, 404);
     if (!this.handler) return json({ error: "not ready" }, 503);
     markTvRequest(req); // the localhost guard leaves it to this listener's checks; `/copy/:id` serves by the TV Playback profile (spec 3.2)
     if (this.kindOf(ip) === "mac") markMacRequest(req); // home-server-spec §5.4: an Approved Mac gets the browser profile
-    const res = await this.handler(req);
+    const res = await withTvProfile(profile, () => this.handler!(req));
     // §7.6: the video lists leave out Not on this machine Videos (Unmounted ones stay); no answer carries a Copy's
     // absolute file path (SEC-6).
     const list = tvListOf(req.method, path);

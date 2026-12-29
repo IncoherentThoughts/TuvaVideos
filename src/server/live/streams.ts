@@ -12,9 +12,9 @@ import type { Db } from "../db";
 import { log } from "../log";
 import type { Roots } from "../roots";
 import { factsOfRow } from "../tvJudge";
-import { decideTvPlayback, TV_PROFILE } from "../../shared/playbackProfile";
+import { decideTvPlayback, TV_PROFILE, type PlaybackProfile } from "../../shared/playbackProfile";
 import { parseLiveQuality, type LiveQuality } from "../../shared/liveQuality";
-import { ffmpegArgs, planLive, pruneBelow, segmentAction, segmentCount, shouldPause, vodPlaylist, type LivePlan, type ProducedRange } from "./hls";
+import { ffmpegArgs, planLive, pruneBelow, segmentAction, segmentCount, shouldPause, TV_MAX_SHORT_EDGE, vodPlaylist, type LivePlan, type ProducedRange } from "./hls";
 import { arbitrate, MAX_LIVE_STREAMS } from "./slots";
 
 /** A stream nobody has asked anything of for this long is stopped (a paused player restarts it on its next segment). */
@@ -70,6 +70,8 @@ class LiveStream {
     readonly title: string,
     private input: string,
     readonly plan: LivePlan,
+    /** The player's Playback profile the plan was made for. */
+    readonly profile: PlaybackProfile,
     readonly durationS: number,
     private ffmpeg: string,
     private tmpRoot: string,
@@ -220,7 +222,7 @@ export class LiveStreams {
   }
 
   /** `/live/:copyId/index.m3u8?q=` or `/live/:copyId/seg<n>.ts?q=` for `device` (its address), called `deviceName`. */
-  async serve(req: Request, device: string, deviceName: string): Promise<Response> {
+  async serve(req: Request, device: string, deviceName: string, profile: PlaybackProfile = TV_PROFILE): Promise<Response> {
     const url = new URL(req.url);
     const m = url.pathname.match(/^\/live\/(\d+)\/(?:(index\.m3u8)|seg(\d+)\.ts)$/);
     if (!m) return json({ error: "not found" }, 404);
@@ -238,6 +240,9 @@ export class LiveStreams {
     if (!c.duration_s || c.duration_s <= 0) return json({ error: "the Copy's duration is not known" }, 409);
 
     const key = `${copyId}:${q}`;
+    // a stream planned for another profile (the address now belongs to another kind of TV) is never reused
+    const running = this.byDevice.get(device);
+    if (running && running.profile !== profile) this.stop(device);
     const arb = arbitrate(
       [...this.byDevice.values()].map((s) => ({ device: s.device, key: s.key })),
       device,
@@ -251,7 +256,7 @@ export class LiveStreams {
     if (arb.action === "replace") this.stop(device);
     let stream = this.byDevice.get(device);
     if (!stream) {
-      stream = this.create(c, q, device, deviceName, join(root.path, c.rel_path));
+      stream = this.create(c, q, device, deviceName, join(root.path, c.rel_path), profile);
       this.byDevice.set(device, stream);
       this.ticker ??= setInterval(() => this.tick(), 500);
       (this.ticker as { unref?: () => void }).unref?.();
@@ -266,9 +271,9 @@ export class LiveStreams {
     return stream.segment(n, req.signal);
   }
 
-  private create(c: CopyRow, q: LiveQuality, device: string, deviceName: string, input: string): LiveStream {
-    const decision = decideTvPlayback(factsOfRow(c), TV_PROFILE);
-    const plan = planLive({ durationS: c.duration_s!, width: c.width, height: c.height, videoCodec: c.video_codec, audioCodec: c.audio_codec, sizeBytes: c.size, decision }, q);
-    return new LiveStream(`${c.id}:${q}`, device, deviceName, c.title, input, plan, c.duration_s!, this.deps.ffmpeg, this.deps.tmpRoot ?? tmpdir());
+  private create(c: CopyRow, q: LiveQuality, device: string, deviceName: string, input: string, profile: PlaybackProfile): LiveStream {
+    const decision = decideTvPlayback(factsOfRow(c), profile);
+    const plan = planLive({ durationS: c.duration_s!, width: c.width, height: c.height, videoCodec: c.video_codec, audioCodec: c.audio_codec, sizeBytes: c.size, decision }, q, TV_MAX_SHORT_EDGE, profile);
+    return new LiveStream(`${c.id}:${q}`, device, deviceName, c.title, input, plan, profile, c.duration_s!, this.deps.ffmpeg, this.deps.tmpRoot ?? tmpdir());
   }
 }

@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { keyName } from "../src/tv/keys"
 
 // tv/shell/discovery.js is a classic script that publishes TuvaDiscovery on the global object.
 const path = "../tv/shell/discovery.js"
@@ -486,5 +488,151 @@ describe("several Library Servers (home-server-spec §4.2)", () => {
     expect(t.states.at(-1).kind).toBe("typing")
     t.disc.closeTyped()
     expect(t.states.at(-1)).toBe(picker)
+  })
+})
+
+// ---- shell.js on each platform -----------------------------------------------------------------------------------
+
+const SHELL = readFileSync(new URL("../tv/shell/shell.js", import.meta.url), "utf8")
+const BACK = 10009
+
+/** Runs shell.js against a stand-in page; `platform` is what the TV puts on `window`. */
+function runShell(platform: Record<string, unknown> = {}, opts: { ua?: string; search?: string } = {}) {
+  const el = { innerHTML: "", className: "", hidden: false }
+  const made: any[] = []
+  const listeners: Record<string, (e: any) => void> = {}
+  let env: any
+  let state: any = null
+  let closed = 0
+  const window = {
+    ...platform,
+    TuvaKeys: { keyName, table: [] },
+    TuvaDiscovery: {
+      create(e: any) {
+        env = e
+        return { start() {}, state: () => state, connected: () => null }
+      },
+    },
+    localStorage: {},
+    close: () => void closed++,
+    addEventListener() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+  }
+  const append = (n: unknown) => void made.push(n)
+  const document = {
+    getElementById: (id: string) => (id === "shell" ? el : null),
+    addEventListener: (type: string, fn: (e: any) => void) => void (listeners[type] = fn),
+    createElement: (tag: string) => ({ tag }) as any,
+    head: { appendChild: append },
+    body: { appendChild: append },
+  }
+  new Function("window", "document", "location", "navigator", SHELL)(window, document, { search: opts.search ?? "" }, { userAgent: opts.ua ?? "Mozilla/5.0 Chrome/120.0" })
+  const show = (s: any) => {
+    state = s
+    env.onState(s)
+  }
+  return {
+    env: () => env,
+    closed: () => closed,
+    /** Back on the first "Looking…" screen exits the app. */
+    exit() {
+      show({ kind: "looking", step: "sweep", detail: "" })
+      listeners.keydown({ keyCode: BACK, key: "", preventDefault() {}, stopPropagation() {} })
+    },
+    /** The "failed" screen for a /tv.js that did not load. */
+    failedScreen() {
+      show({ kind: "ready", base: "http://192.168.4.83:4401" })
+      made.find((n) => n.tag === "script").onerror()
+      return el.innerHTML
+    },
+  }
+}
+
+function android(over: Record<string, unknown> = {}) {
+  const calls: string[] = []
+  const bridge = {
+    ip: () => "192.168.4.56",
+    model: () => "Google TV Acme Panel",
+    exit: () => void calls.push("exit"),
+    keepScreenOn: (on: boolean) => void calls.push(`keepScreenOn:${on}`),
+    ...over,
+  }
+  return { bridge, calls }
+}
+const boom = () => {
+  throw new Error("boom")
+}
+function samsung() {
+  let exits = 0
+  return {
+    exits: () => exits,
+    platform: {
+      tizen: { application: { getCurrentApplication: () => ({ exit: () => void exits++ }) } },
+      webapis: { network: { getIp: () => "192.168.4.60" }, productinfo: { getModel: () => "MRN85" } },
+    },
+  }
+}
+
+describe("shell on Google TV (window.TuvaAndroid)", () => {
+  test("address, model and exit come from the bridge; a reload lets the screen sleep again", () => {
+    const a = android()
+    const s = runShell({ TuvaAndroid: a.bridge })
+    expect(s.env().localIp()).toBe("192.168.4.56")
+    expect(s.env().model()).toBe("Google TV Acme Panel")
+    s.exit()
+    expect(a.calls).toEqual(["keepScreenOn:false", "exit"])
+    expect(s.closed()).toBe(0)
+  })
+
+  test("an unknown address is null, not an empty string", () => {
+    expect(runShell({ TuvaAndroid: android({ ip: () => "" }).bridge }).env().localIp()).toBeNull()
+  })
+
+  test("the model is cut to what a request header can carry", () => {
+    expect(runShell({ TuvaAndroid: android({ model: () => "Google TV Açme" }).bridge }).env().model()).toBe("Google TV Ame")
+  })
+
+  test("a bridge that throws falls back as a browser does", () => {
+    const s = runShell({ TuvaAndroid: { ip: boom, model: boom, exit: boom, keepScreenOn: boom } }, { ua: "UA Chrome/120.0" })
+    expect(s.env().localIp()).toBeNull()
+    expect(s.env().model()).toBe("UA Chrome/120.0")
+    s.exit()
+    expect(s.closed()).toBe(1)
+  })
+
+  test("a WebView that is too old says to update Android System WebView", () => {
+    const html = runShell({ TuvaAndroid: android().bridge }, { ua: "Chrome/90.0" }).failedScreen()
+    expect(html).toContain("update Android System WebView")
+    expect(html).not.toContain("Samsung")
+  })
+})
+
+describe("shell without the bridge", () => {
+  test("Samsung: webapis and tizen as before", () => {
+    const tv = samsung()
+    const s = runShell(tv.platform)
+    expect(s.env().localIp()).toBe("192.168.4.60")
+    expect(s.env().model()).toBe("MRN85")
+    s.exit()
+    expect(tv.exits()).toBe(1)
+    expect(s.closed()).toBe(0)
+  })
+
+  test("LG and desktop: no address unless ?ip= stands in, the user agent for a model, window.close", () => {
+    const s = runShell({}, { ua: "Web0S Chrome/94.0" })
+    expect(s.env().localIp()).toBeNull()
+    expect(s.env().model()).toBe("Web0S Chrome/94.0")
+    s.exit()
+    expect(s.closed()).toBe(1)
+    expect(runShell({}, { search: "?ip=192.168.4.7" }).env().localIp()).toBe("192.168.4.7")
+  })
+
+  test("a browser that is too old names the Samsung and LG versions, not Android", () => {
+    const html = runShell(samsung().platform, { ua: "Chrome/85.0" }).failedScreen()
+    expect(html).toContain("Chrome 85; TuvaVideos needs Chrome 94 or newer (Samsung 2023 / Tizen 7.0, LG webOS 23, or later).")
+    expect(html).not.toContain("WebView")
   })
 })

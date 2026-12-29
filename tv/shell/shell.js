@@ -1,7 +1,8 @@
 // The TV shell (docs/tv-spec.md §4): registers the remote keys, finds the Library Servers (discovery.js), lets the
 // user pick one when several answer, draws the offline states, then loads /tv.css and /tv.js live from the server. Plain ES2020; runs on Samsung (Tizen), on LG
-// (webOS, packaged with appinfo.json) and in a desktop browser (neither there; add ?addr=<ip> to stand in for the
-// stored address and ?ip=<ip> for the TV's own address).
+// (webOS, packaged with appinfo.json), on Google TV (a WebView with the window.TuvaAndroid bridge, tv/android/) and in
+// a desktop browser (none of these; add ?addr=<ip> to stand in for the stored address and ?ip=<ip> for the TV's own
+// address).
 (function () {
   "use strict"
 
@@ -13,8 +14,16 @@
   const webapi = typeof window.webapis !== "undefined" ? window.webapis : null
   // webOS: the native bridge its own webOSTV.js wraps; luna calls go through it.
   const palm = typeof window.PalmServiceBridge !== "undefined" ? window.PalmServiceBridge : null
+  // Google TV: the Android app's bridge (ip, model, exit, keepScreenOn). Call its methods on the object itself.
+  const droid = typeof window.TuvaAndroid !== "undefined" ? window.TuvaAndroid : null
 
   function exitApp() {
+    if (droid) {
+      try {
+        droid.exit()
+        return
+      } catch {}
+    }
     try {
       tizenApi.application.getCurrentApplication().exit()
     } catch {
@@ -40,6 +49,12 @@
   }
 
   function model() {
+    if (droid) {
+      try {
+        const m = String(droid.model() || "").replace(/[^\x20-\x7e]/g, "") // it goes into a request header
+        if (m) return m
+      } catch {}
+    }
     try {
       const m = webapi.productinfo.getModel()
       if (m) return String(m)
@@ -78,6 +93,13 @@
   function localIp() {
     if (webosIp) return webosIp
     if (params.get("ip")) return params.get("ip") // desktop testing: stands in for the TV's own address (its /24 is swept)
+    if (droid) {
+      try {
+        return droid.ip() || null // "" when unknown
+      } catch {
+        return null
+      }
+    }
     try {
       return webapi.network.getIp() || null
     } catch {
@@ -192,7 +214,8 @@
       const v = chromeMajor()
       const old =
         v != null && v < MIN_CHROME
-          ? `<div class="step">This TV's browser is Chrome ${v}; TuvaVideos needs Chrome ${MIN_CHROME} or newer (Samsung 2023 / Tizen 7.0, LG webOS 23, or later).</div>`
+          ? `<div class="step">This TV's browser is Chrome ${v}; TuvaVideos needs Chrome ${MIN_CHROME} or newer ` +
+            (droid ? `(update Android System WebView from Google Play on the TV).</div>` : `(Samsung 2023 / Tizen 7.0, LG webOS 23, or later).</div>`)
           : ""
       el.innerHTML =
         `<h1>${esc(s.title)}</h1><div class="step">${esc(s.detail)}</div>${old}` +
@@ -395,5 +418,11 @@
   )
 
   registerKeys()
+  // A reload while a Video played never ran the Player's cleanup: let the Google TV screen sleep again.
+  if (droid) {
+    try {
+      droid.keepScreenOn(false)
+    } catch {}
+  }
   askWebosIp(() => disc.start())
 })()

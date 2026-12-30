@@ -472,10 +472,16 @@ export function createHandler(s: Services) {
     return res;
   }
 
-  const videoResponse = (id: string): Response => {
+  /**
+   * The one answer for one of this Mac's Videos. The web app replaces its Video with it, so every route says the same
+   * about the Home Server's Copies (§5.2, §5.3): an answer without them would take them from a Video that plays there.
+   */
+  const videoResponse = (req: Request, id: string): Response => {
     const v = s.db.query("SELECT * FROM video_full WHERE id = ?").get(id) as VideoDbRow | null;
     if (!v) return json({ error: "no such video" }, 404);
-    return json(videoJson(v, s.db.query(`${COPY_SQL} WHERE c.video_id = ?`).all(v.id) as CopyDbRow[], extrasFor([v.id]).get(v.id)));
+    const dto = videoJson(v, s.db.query(`${COPY_SQL} WHERE c.video_id = ?`).all(v.id) as CopyDbRow[], extrasFor([v.id]).get(v.id));
+    const h = homeViewFor(req);
+    return json(h ? withHome(dto, h.view, h.server) : dto);
   };
 
   const readJson = async (req: Request): Promise<Record<string, unknown> | null> => {
@@ -579,14 +585,8 @@ export function createHandler(s: Services) {
         if (p === "/api/shelved") return json(shelvedItems(s.db, url.searchParams.get("video") ?? undefined));
         if (p === "/api/shelved/unseen") return json(unseenShelvedVideos(s.db));
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})$/))) {
-          const v = s.db.query("SELECT * FROM video_full WHERE id = ?").get(m[1]!) as VideoDbRow | null;
-          if (!v) {
-            const e = homeOnlyEntry(req, m[1]!);
-            return e ? json(homeOnlyDto(e, s.home?.status().server ?? null)) : json({ error: "no such video" }, 404);
-          }
-          const dto = videoJson(v, s.db.query(`${COPY_SQL} WHERE c.video_id = ?`).all(v.id) as CopyDbRow[], extrasFor([v.id]).get(v.id));
-          const h = homeViewFor(req);
-          return json(h ? withHome(dto, h.view, h.server) : dto);
+          const e = s.db.query("SELECT 1 FROM video_full WHERE id = ?").get(m[1]!) ? null : homeOnlyEntry(req, m[1]!);
+          return e ? json(homeOnlyDto(e, s.home?.status().server ?? null)) : videoResponse(req, m[1]!);
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/chapters$/))) {
           const list = listChapters(s.db, m[1]!);
@@ -804,7 +804,7 @@ export function createHandler(s: Services) {
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/view$/))) {
           // One more view (spec 4.3): the Player posts it the first time playback starts on a Now playing visit.
           if (recordView(s.db, m[1]!) === undefined) return json({ error: "no such video" }, 404);
-          return videoResponse(m[1]!);
+          return videoResponse(req, m[1]!);
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/resume$/))) {
           let body: { resumeS?: unknown; copyId?: unknown } = {};
@@ -870,7 +870,7 @@ export function createHandler(s: Services) {
       }
       if (req.method === "DELETE" && (m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/view$/))) {
         if (!resetViews(s.db, m[1]!)) return json({ error: "no such video" }, 404);
-        return videoResponse(m[1]!);
+        return videoResponse(req, m[1]!);
       }
       // Shelved edits (sharing-spec §7.4): one (after its copy back), one Video's ("Clear"), or all (the chip menu).
       if (req.method === "DELETE" && (p === "/api/shelved" || /^\/api\/shelved\/\d+$/.test(p) || /^\/api\/videos\/[0-9a-fA-F-]{36}\/shelved$/.test(p))) {
@@ -919,7 +919,7 @@ export function createHandler(s: Services) {
         if (!body) return json({ error: "body must be a JSON object" }, 400);
         const r = patchVideo(s.db, m[1]!, body);
         if (!r.ok) return json({ error: r.error }, r.status);
-        return videoResponse(m[1]!);
+        return videoResponse(req, m[1]!);
       }
       if (req.method === "PATCH" && (m = p.match(/^\/api\/chapters\/([0-9a-fA-F-]{36})$/))) {
         const body = await readJson(req);
@@ -938,19 +938,19 @@ export function createHandler(s: Services) {
       if (req.method === "POST" && (m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/artists\/confirm$/))) {
         const r = confirmVideoArtists(s.db, m[1]!);
         if (!r.ok) return json({ error: r.error }, r.status);
-        return videoResponse(m[1]!);
+        return videoResponse(req, m[1]!);
       }
       if (req.method === "DELETE" && (m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/artists\/([0-9a-fA-F-]{36})$/))) {
         const r = rejectVideoArtist(s.db, m[1]!, m[2]!);
         if (!r.ok) return json({ error: r.error }, r.status);
-        return videoResponse(m[1]!);
+        return videoResponse(req, m[1]!);
       }
       if (req.method === "PUT" && (m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/artists$/))) {
         const body = await readJson(req);
         if (!body) return json({ error: "body must be a JSON object" }, 400);
         const r = setVideoArtists(s.db, m[1]!, body.artistIds);
         if (!r.ok) return json({ error: r.error }, r.status);
-        return videoResponse(m[1]!);
+        return videoResponse(req, m[1]!);
       }
       // Local Songs and Local Versions (the lyrics drawer's editor and the Song picker's "add as local song").
       if (req.method === "POST" && p === "/api/songs") {
@@ -1121,7 +1121,7 @@ export function createHandler(s: Services) {
         if (!r.ok) return json({ error: r.error, ...("conflict" in r ? { conflict: r.conflict } : {}) }, r.status);
         await s.roots.check(r.value.rootId);
         s.thumbs.kick();
-        return videoResponse(m[1]!);
+        return videoResponse(req, m[1]!);
       }
       if (req.method === "POST" && p === "/api/choose-file") {
         // The Finder's "choose file" dialog (macOS), for the folder button: a browser page cannot learn a file's full path.

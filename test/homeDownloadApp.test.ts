@@ -163,4 +163,24 @@ describe("a Copy downloaded from the Home Server", () => {
     expect((await post("/api/downloads/card", { videoId: v.id, source: "home", destDir: laptopRoot })).status).toBe(409);
     expect((await post("/api/downloads/card", { videoId: "nobody", source: "home", destDir: join(laptopRoot, "Songs") })).status).toBe(409);
   });
+  // #330: the web app replaces its Video with each of these answers, so each must say what GET says about the Home Server
+  test("every answer that returns the Video keeps the Home Server's Copies, with no local file", async () => {
+    const { id } = (await videos()).find((x) => x.youtubeId === "aaaaaaaaaaa");
+    laptop.db.prepare("DELETE FROM copy WHERE video_id = ?").run(id); // known here, no file here
+    const got = (await api(`/api/videos/${id}`)).json;
+    expect(isOnHome(got)).toBe(true);
+    expect(got.homeCopies).toHaveLength(1);
+    const routes: [string, string, unknown?][] = [
+      ["POST", "/view"],
+      ["DELETE", "/view"],
+      ["PATCH", "", { titleLatin: "Throat" }],
+      ["PUT", "/artists", { artistIds: [] }],
+      ["POST", "/artists/confirm"],
+    ];
+    for (const [method, tail, body] of routes) {
+      const r = await api(`/api/videos/${id}${tail}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+      expect([method, tail, r.status]).toEqual([method, tail, 200]);
+      expect([method, tail, r.json.home, r.json.homeCopies]).toEqual([method, tail, got.home, got.homeCopies]);
+    }
+  });
 });

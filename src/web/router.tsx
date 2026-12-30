@@ -4,6 +4,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { LYRICS_PATH, normalPath, PAGE_PATHS, PLAY_PATH } from "../shared/routes";
+import { scrollKeeper } from "./scrollKeep";
 
 export { PLAY_PATH };
 
@@ -17,6 +18,7 @@ const read = (): Loc => ({ path: location.pathname, search: location.search });
 
 export function navigate(to: string, opts: { replace?: boolean } = {}) {
   if (to === location.pathname + location.search) return;
+  scrollKeeper.leave();
   if (opts.replace) history.replaceState(null, "", to);
   else history.pushState(null, "", to);
   window.dispatchEvent(new Event(EVT));

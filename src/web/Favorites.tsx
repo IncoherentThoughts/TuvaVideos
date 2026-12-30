@@ -12,6 +12,7 @@ import { savePlayingFrom } from "./playingFrom";
 import { sortKeysOf } from "./sortHold";
 import { startShuffle } from "./playlist";
 import { Link, navigate, playHref } from "./router";
+import { useRestoreScroll } from "./scrollKeep";
 import { FavoriteBadge, Poster, StripFrame, Tags, WhereIcon, fmtDuration } from "./ui";
 import { showOnThisMachineChip } from "../shared/presence";
 
@@ -106,6 +107,7 @@ export function Favorites({ search }: { search: string }) {
       alive = false;
     };
   }, [favVersion]);
+  useRestoreScroll(items !== null);
 
   const go = (patch: Partial<FavoritesState>) => navigate(`/favorites${favoritesQuery({ ...st, ...patch })}`, { replace: true });
   const toggleType = (t: (typeof TYPES)[number]) => go({ types: st.types.includes(t) ? st.types.filter((x) => x !== t) : [...st.types, t] });

@@ -15,6 +15,7 @@ import { Link, navigate, playHref } from "./router";
 import { AvailabilityIcon, FavoriteBadge, HomeMark, NotHereMark, Poster, SpecTags, Tags, UnsharedMark, CloseIcon, StarIcon } from "./ui";
 import { isNotHere, isOnHome, sharingMark, showOnThisMachineChip } from "../shared/presence";
 import { useWindowed } from "./windowed";
+import { useRestoreScroll } from "./scrollKeep";
 import { CardDownload } from "./cardDownload";
 import { hasSourceId } from "./cardDownloadState";
 import { FirstLaunchPanel, NoRootBar, useOnboarding } from "./Onboarding";
@@ -91,6 +92,7 @@ export function Library({ search }: { search: string }) {
   }, [videos, st, songVideos]);
   // Only a window of the grid is in the DOM (see windowed.ts); `shown` stays the whole list for the count and Playing from.
   const { limit, sentinel } = useWindowed(search, shown.length);
+  useRestoreScroll(videos !== null && (!st.song || song === null || song?.id === st.song));
 
   const go = (patch: Partial<LibraryState>) => navigate(`/${libraryQuery({ ...st, ...patch })}`, { replace: true });
   const toggleType = (t: (typeof TYPES)[number]) => go({ types: st.types.includes(t) ? st.types.filter((x) => x !== t) : [...st.types, t] });

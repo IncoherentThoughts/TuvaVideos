@@ -20,17 +20,24 @@ const remembered = (): number => {
   return typeof n === "number" && n > 0 ? n : WINDOW_STEP;
 };
 
-/** `key` identifies the list (the filter query): a new key starts the window over. */
+/** The window for the list `key`: the one held, or, when the list just changed, the one its history entry kept
+ *  (Back), else a fresh start. Read during render, so the first frame of the changed list is already tall enough. */
+export function windowSize(held: { key: string; n: number }, key: string, step: number, local: boolean | undefined, state: unknown): number {
+  if (held.key === key) return held.n;
+  if (local) return step;
+  const n = (state as { [stateKey]?: unknown } | null)?.[stateKey];
+  return typeof n === "number" && n > 0 ? n : step;
+}
+
+/** `key` identifies the list (the filter query). */
 export function useWindowed(key: string, total: number, step = WINDOW_STEP, opts: WindowedOptions = {}): { limit: number; sentinel: { current: HTMLDivElement | null } } {
-  const [limit, setLimit] = useState(() => (opts.local ? step : remembered()));
+  const [held, setHeld] = useState(() => ({ key, n: opts.local ? step : remembered() }));
+  const limit = windowSize(held, key, step, opts.local, held.key === key ? null : history.state);
   const sentinel = useRef<HTMLDivElement | null>(null);
-  const seenKey = useRef(key);
 
   useEffect(() => {
-    if (seenKey.current === key) return;
-    seenKey.current = key;
-    setLimit(step);
-  }, [key, step]);
+    if (held.key !== key) setHeld({ key, n: limit });
+  }, [key]);
 
   // Keep the history entry's state in step with the window, so Back comes back to the same size.
   useEffect(() => {
@@ -45,7 +52,7 @@ export function useWindowed(key: string, total: number, step = WINDOW_STEP, opts
     if (!el || limit >= total) return;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) setLimit((n) => Math.min(total, n + step));
+        if (entries.some((e) => e.isIntersecting)) setHeld((h) => ({ ...h, n: Math.min(total, h.n + step) }));
       },
       { root: opts.root?.current ?? null, rootMargin: opts.local ? "200px 0px" : "1200px 0px" },
     );

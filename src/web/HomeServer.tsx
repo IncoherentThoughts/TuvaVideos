@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { HomeStatusDto, HomeSyncDto, HomeTestDto } from "../shared/types";
 import { homeLabel } from "../shared/homeIndex";
-import { api, apiError, HOME_PING_EVENT, loadVideos } from "./data";
+import { api, apiError, HOME_PING_EVENT, favoritesChanged, loadVideos } from "./data";
 
 /** What the grid shows depends on these: a change reloads the Videos. */
 const gridKey = (s: HomeStatusDto | null) => (s ? `${s.connected}|${s.index?.at ?? ""}|${s.base ?? ""}` : "");
@@ -53,7 +53,7 @@ export function HomeServer() {
       const r = await f();
       if (!("cancelled" in r)) {
         setNote(done(r));
-        void loadVideos();
+        favoritesChanged();
       }
     } catch (e) {
       setNote(apiError(e));

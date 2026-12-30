@@ -59,6 +59,8 @@ class LiveStream {
   private failedStart: number | null = null;
   private failure = "";
   private paused = false;
+  /** For good: a stopped stream starts no encoder again, whatever is still waiting on it. */
+  private stopped = false;
   lastRequested = 0;
   lastAt = Date.now();
   readonly count: number;
@@ -81,14 +83,15 @@ class LiveStream {
 
   private segPath = (n: number) => join(this.dir!, `seg${n}.ts`);
 
-  private kill() {
+  /** Kills the encoder, if one runs, and returns it: it may not have exited yet. */
+  private kill(): Subprocess | null {
     const p = this.proc;
     this.proc = null;
     this.paused = false;
-    if (!p) return;
     try {
-      p.kill("SIGKILL"); // a stopped (SIGSTOP) process dies too
+      p?.kill("SIGKILL"); // a stopped (SIGSTOP) process dies too
     } catch {}
+    return p;
   }
 
   private startAt(n: number) {
@@ -141,6 +144,9 @@ class LiveStream {
     this.lastRequested = n;
     const until = Date.now() + SEGMENT_WAIT_MS;
     for (;;) {
+      // before anything is started: the stream may have been stopped, or the request cut off, during the sleep
+      if (this.stopped) return json({ error: "the Live stream was stopped" }, 404);
+      if (signal.aborted) return json({ error: "aborted" }, 499);
       this.refresh();
       const onDisk = !!this.dir && existsSync(this.segPath(n));
       const act = segmentAction(this.range, n, onDisk);
@@ -150,7 +156,6 @@ class LiveStream {
         if (this.failedStart === n) return json({ error: "the Live stream failed", detail: this.failure }, 500);
         this.startAt(n);
       }
-      if (signal.aborted) return json({ error: "aborted" }, 499);
       if (Date.now() > until) return json({ error: "the Live stream is not keeping up" }, 504);
       this.lastAt = Date.now();
       await sleep(TICK_MS);
@@ -158,11 +163,20 @@ class LiveStream {
   }
 
   stop() {
+    this.stopped = true;
     this.run++;
-    this.kill();
+    const p = this.kill();
     this.range = null;
-    if (this.dir) rmSync(this.dir, { recursive: true, force: true });
+    const dir = this.dir;
     this.dir = null;
+    if (!dir) return;
+    const remove = () => {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {} // the dying encoder wrote into it meanwhile: the removal after its exit takes it
+    };
+    remove(); // at once, for a process that is exiting
+    void p?.exited.then(remove); // and once the encoder is really gone, so nothing it was writing stays
   }
 
   get tempDir(): string | null {
@@ -177,6 +191,7 @@ let exitHooked = false;
 export class LiveStreams {
   private byDevice = new Map<string, LiveStream>();
   private ticker: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
 
   constructor(private deps: LiveDeps) {
     managers.add(this);
@@ -202,10 +217,16 @@ export class LiveStreams {
     if (!this.byDevice.size) this.stopTicker();
   }
 
-  /** The server turned off, the app quits, or the process exits: kill every encoder and delete every temp dir. */
+  /** The server turned off, or the process exits: kill every encoder and delete every temp dir. */
   stopAll() {
     for (const d of [...this.byDevice.keys()]) this.stop(d);
     this.stopTicker();
+  }
+
+  /** The app quits: every stream stops, and a request still coming in starts none. */
+  close() {
+    this.closed = true;
+    this.stopAll();
   }
 
   private stopTicker() {
@@ -223,6 +244,7 @@ export class LiveStreams {
 
   /** `/live/:copyId/index.m3u8?q=` or `/live/:copyId/seg<n>.ts?q=` for `device` (its address), called `deviceName`. */
   async serve(req: Request, device: string, deviceName: string, profile: PlaybackProfile = TV_PROFILE): Promise<Response> {
+    if (this.closed) return json({ error: "shutting down" }, 503);
     const url = new URL(req.url);
     const m = url.pathname.match(/^\/live\/(\d+)\/(?:(index\.m3u8)|seg(\d+)\.ts)$/);
     if (!m) return json({ error: "not found" }, 404);

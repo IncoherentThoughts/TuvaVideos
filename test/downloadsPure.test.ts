@@ -211,6 +211,12 @@ describe("failure classifier, on real messages", () => {
     ["no_js_runtime", "[youtube] abc: Signature extraction failed: Some formats may be missing"],
     ["no_js_runtime", "[youtube] abc: n challenge solving failed: Some formats may be missing. Install a JavaScript runtime"],
     ["no_js_runtime", "[youtube] abc: No supported JavaScript runtime could be found"],
+    // an answer from the server is not a dead line (#329): 404/410 is gone, another 4xx fails that item only
+    ["unavailable", "[Instagram] C1abc: Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)"],
+    ["unavailable", "[generic] abc: Unable to download webpage: HTTP Error 410: Gone"],
+    ["unknown", "unable to download video data: HTTP Error 403: Forbidden"],
+    ["unknown", "[download] Got error: HTTP Error 403: Forbidden. Giving up after 10 retries"],
+    ["network", "[youtube] abc: Unable to download webpage: HTTP Error 408: Request Timeout"],
     ["unknown", "ffmpeg exited with code 1"],
     ["unknown", "Interrupted by user"],
   ];

@@ -395,6 +395,56 @@ describe("offline", () => {
   });
 });
 
+describe("a network failure with the network up (#329)", () => {
+  const net = { ok: false, reason: "network", errorLine: "Got error" } as const;
+
+  test("the item uses up its attempts and fails; the others download", async () => {
+    const v = h.vids(3);
+    h.stub.plan(v[0]!.sid, net, net, net, net, net);
+    h.bulk(v);
+    await flush();
+    await h.clock.advance(15_000);
+    expect(h.items()[0]!.attempts).toBeGreaterThan(0);
+    await h.clock.advance(10 * 60_000);
+    await h.q.settled();
+    expect(h.states()).toEqual(["failed", "done", "done"]);
+    expect(h.items()[0]).toMatchObject({ reason: "network", error_line: "Got error", attempts: 3 });
+    expect(h.stub.started.filter((u) => u.includes(v[0]!.sid))).toHaveLength(3);
+    expect(h.q.snapshot().offline).toBeNull();
+  });
+
+  test("a real outage (a probe fails) burns no attempts, however often it happens", async () => {
+    const v = h.vids(1);
+    h.stub.plan(v[0]!.sid, net, net, net, net, net);
+    h.bulk(v);
+    await flush();
+    for (let i = 0; i < 5; i++) {
+      h.probes.push(false, true);
+      await h.clock.advance(15_000 + 30_000);
+    }
+    await h.q.settled();
+    expect(h.states()).toEqual(["done"]);
+    expect(h.items()[0]!.attempts).toBe(1);
+  });
+
+  test("a run that got further than the one before starts the count again", async () => {
+    const v = h.vids(1);
+    h.stub.plan(v[0]!.sid, "hang", "hang", "hang", "hang");
+    h.bulk(v);
+    for (let i = 1; i <= 4; i++) {
+      await flush();
+      const [url, l] = [...h.stub.live][0]!;
+      h.stub.live.delete(url);
+      h.db.prepare("UPDATE download_item SET done_bytes = ?").run(i * 100);
+      l.fin({ ...net, killed: false, exitCode: 1 });
+      await flush();
+      await h.clock.advance(15_000);
+    }
+    await h.q.settled();
+    expect(h.states()).toEqual(["done"]);
+  });
+});
+
 describe("per-site backoff", () => {
   test("429: the site pauses 1, 5, 10 min and the third rate limit on the item fails it; other sites carry on", async () => {
     const [yt] = h.vids(1);

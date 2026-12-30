@@ -4,6 +4,7 @@
 // keeps the machine's "Share once, then automatic" answer in `meta`. The companion never calls the archive for it.
 import type { PendingShareBatch, PendingShareItem, PendingShareSummary } from "../shared/share";
 import type { Db } from "./db";
+import { rememberSent } from "./shareEdits";
 import { getMeta, machineMode, pendingShareIds, readSessionRecord, setMeta } from "./localCopy/meta";
 
 /** `meta` key: "1" once this machine answered "Share" (§6.6's one question per machine). */
@@ -53,6 +54,7 @@ export function pendingShareBatch(db: Db): PendingShareBatch {
   for (const id of ids) {
     const v = db.query("SELECT * FROM videos WHERE id = ?").get(id) as Row | null;
     if (!v || v.deleted_at) continue;
+    rememberSent(db, id); // what an edit made while this is in flight is told apart from (#327)
     items.push({
       videoId: id,
       insert: {

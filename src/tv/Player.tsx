@@ -18,7 +18,7 @@ import { AudioChain, audioTag, type AudioMode } from "./audioChain"
 import { REMUX_MESSAGE, failedMessage } from "./copies"
 import { qualityLabel, qualityOptions, type LiveQuality } from "../shared/liveQuality"
 import { copyRows } from "./copyList"
-import { api, url, writes } from "./data"
+import { api, mediaCors, url, writes } from "./data"
 import { useKeyHandler } from "./input"
 import { lyricsView, nextScript, noLyricsReason, songTarget } from "./lyrics"
 import { openTag } from "./open"
@@ -790,7 +790,7 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
   return (
     <div class={`screen pl${showLyrics ? " lyrics" : ""}`}>
       <div class="pl-vid">
-        <video key={gen} ref={vid} muted={muted()} playsInline preload="auto" />
+        <video key={gen} ref={vid} muted={muted()} crossOrigin={mediaCors()} playsInline preload="auto" />
         {phase !== "ready" && phase !== "loading" && (
           <div class="plmsg">{!video ? "This Video is not in the library." : phase === "busy" ? (ps.busy ?? REMUX_MESSAGE) : phase === "failed" && ps.failedCopy ? failedMessage(ps.failedCopy) : "Copy unavailable"}</div>
         )}

@@ -8,7 +8,7 @@ Sources folded in: [#47](https://github.com/IncoherentThoughts/TuvaVideos/issues
 
 ## 1. Product, constraints and TV facts
 
-A sideloaded app on the living-room TV (the Samsung set below; the same shell also installs on LG webOS, §4.5) that browses and plays the library with the remote, fed by a **Library Server** the user switches on in the browser app. The TV is read-only: it writes Resume positions and view counts and nothing else.
+A sideloaded app on the living-room TV (the Samsung set below; the same shell also installs on LG webOS, §4.5, and Google TV, §4.6) that browses and plays the library with the remote, fed by a **Library Server** the user switches on in the browser app. The TV is read-only: it writes Resume positions and view counts and nothing else.
 
 ### Standing constraints
 
@@ -109,7 +109,7 @@ Decided in #52 from #45, #46 and #47, confirmed on the TV by #48.
 
 ### 3.1 Playback profile
 
-- A **Playback profile** is the containers, codecs and limits one player plays as-is. There are two: **browser** (today's `decidePlayback` rule: audio in {aac, opus, vorbis, mp3, flac} and a known duration) and **TV**.
+- A **Playback profile** is the containers, codecs and limits one player plays as-is. There are two: **browser** (today's `decidePlayback` rule: audio in {aac, opus, vorbis, mp3, flac} and a known duration) and **TV**. A third, for Google TV, is judged per request instead of stored (§4.6).
 - Profiles are **data**, keyed by **file extension** (ffprobe and Plex report webm as mkv, so the container name cannot express the WebM row), with per-codec limits on **pixels or the long edge**, never a literal height (portrait 1080×1920 must pass). Each profile carries a **version**.
 - The **TV profile follows Jellyfin's Tizen rules**, confirmed by #48 on this set:
 
@@ -196,6 +196,20 @@ The spec above targets the Samsung R85H. The same shell also runs on an **LG web
 - **Install**: `bun run lg-install [device]` (`scripts/lg-install.ts`, default device `lgtv`) runs `ares-package` → `ares-install` → `ares-launch` with the webOS CLI (`@webos-tools/cli`, installed with npm under `~/.webos-cli`). The one-time Developer Mode and `ares-setup-device` steps are in `tv/shell/README.md` ("Install on an LG TV"). LG's Developer Mode lasts 50 hours and is extended from its app on the TV.
 - **Differences in the shell**: no key registration (LG sends the keys unregistered; where a code differs, such as Back 461, it is the `alt` code in `src/tv/keys.ts`); the TV's own address for the /24 sweep (§4.2) comes from `luna://com.palm.connectionmanager/getStatus` instead of `webapis.network` (`tv/shell/shell.js`).
 - **CORS**: the webOS app runs from `file://` and sends `X-Tuva-TV`, so its requests are preflighted; the Library Server answers CORS on every TV route (`src/server/tv.ts`). Access is still decided by the TV's IP and the allowlist (§2.2).
+
+### 4.6 Google TV (added after the build, 2026-12-29)
+
+The same shell and UI also run on a **Google TV** as a sideloaded Android app ([#312](https://github.com/IncoherentThoughts/TuvaVideos/issues/312)). It was tested end to end in an Android 14 emulator only ([#317](https://github.com/IncoherentThoughts/TuvaVideos/issues/317)); a real TV is #318.
+
+- **Package**: `tv/android/` (package `local.tuvavideos.tuvatv`), one full-screen WebView on `file:///android_asset/index.html`, the shell's own files copied into the APK. The page is 1920 CSS pixels wide whatever the TV's density. Its Origin is `null`, as on LG (§2.6).
+- **Install**: `bun run gtv-install <tv-ip>` (`scripts/gtv-install.ts`) builds with the Android SDK's own tools (no Gradle), signs, then `adb connect`, `install`, `am start`. Setup and the signing key: `tv/android/README.md`. UI changes need no reinstall.
+- **Bridge**: `window.TuvaAndroid` has `ip()`, `model()`, `exit()` and `keepScreenOn(on)`; the shell and `src/tv/screenSaver.ts` use it when it is there.
+- **Keys**: the app turns every remote key into a `keydown`/`keyup` with the §8 code, so the key table has no Android column. Back never closes the app by itself: the page calls `exit()`.
+- **Playback profile**: `GOOGLE_TV_PROFILE` (§3.1), picked by the server when the device's stored model starts with `Google TV`, and judged per request (`copy.tv_playback` stays the Samsung/LG result). Cautious for now: mp4, m4v and mov with h264, vp9 or av1 and aac, mp3 or opus; webm as above. Everything else is a Live stream, made of h264 with AAC or MP3 only.
+- **Live streams** play through hls.js (bundled in `/tv.js`), not the WebView's own HLS.
+- **Audio settings**: the `<video>` asks with CORS on Google TV only. Without it Web Audio plays a direct-played Copy as silence, because the page is `file://`.
+- **Hidden** (Home, another app): the Player pauses, and is still there on return.
+- **Known limits**: 10-bit h264 is copied into a Live stream but does not play in the WebView (the stored facts carry no pixel format; the library had none on 2026-12-29). On a remote with only arrows, OK and Back, three Player actions have no route: lyrics past the first page (Channel), the lyrics script (Blue), and previous/next Video (track keys). Starting takes as long as the network sweep, about 17 s in the emulator, where unused addresses only time out.
 
 ---
 

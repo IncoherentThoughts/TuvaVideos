@@ -6,6 +6,7 @@ import Hls from "hls.js/light";
 import { TV_SETTINGS } from "../src/shared/playback/ports";
 import { PlaybackSession } from "../src/shared/playback/session";
 import { tvCopyRules } from "../src/tv/playbackCopies";
+import { mediaCors } from "../src/tv/data";
 import { createTvLiveElement } from "../src/tv/playbackLive";
 import { FakeVideo, ManualClock, MemoryServer, copyOf, flush, videoOf } from "./helpers/playback";
 
@@ -79,6 +80,16 @@ describe("the choice", () => {
     googleTv();
     spies.push(spyOn(Hls, "isSupported").mockReturnValue(false));
     expect(createTvLiveElement().start(new WebViewVideo(), 1, "orig", 0, none)).toBe(false);
+  });
+});
+
+describe("a plain file's CORS", () => {
+  // without it, Web Audio plays a Copy with saved Audio settings as silence in the Google TV app (#317)
+  test("asked for on Google TV only", () => {
+    g.window = {};
+    expect(mediaCors()).toBeUndefined();
+    googleTv();
+    expect(mediaCors()).toBe("anonymous");
   });
 });
 

@@ -1,6 +1,6 @@
 # TuvaVideos TV shell
 
-The thin, signed Tizen app (`TuvaVideos.TuvaTV`), also packaged for LG webOS (`local.tuvavideos.tuvatv`), that finds the TV Server on the Mac and loads the TV UI live from it
+The thin, signed Tizen app (`TuvaVideos.TuvaTV`), also packaged for LG webOS (`local.tuvavideos.tuvatv`) and Google TV (`tv/android/`), that finds the TV Server on the Mac and loads the TV UI live from it
 (`docs/tv-spec.md` §4). Plain ES2020 scripts, no bundler: what is in this folder is what runs on the TV.
 
 | File | Job |
@@ -17,7 +17,7 @@ The thin, signed Tizen app (`TuvaVideos.TuvaTV`), also packaged for LG webOS (`l
 ## Minimum TV
 
 Chromium 94: Samsung Tizen 7.0 (2023 sets) or later, enforced by `required_version="7.0"` in `config.xml`; LG webOS 23
-or later (webOS has no install gate). The UI bundle comes from `Bun.build`, which cannot lower syntax: its script needs
+or later (webOS has no install gate); on Google TV, Android System WebView 94 or later. The UI bundle comes from `Bun.build`, which cannot lower syntax: its script needs
 Chromium 85 (`?.`, `??`, `??=`) and its stylesheet Chromium 88 (`inset`, `aspect-ratio`). On an older engine the shell
 still draws (plain ES2020, no `inset`) and says which Chrome the TV has and what is needed.
 
@@ -99,6 +99,11 @@ not automated. Nothing new can be installed after expiry (whether an installed a
 
 After a **Tizen OS upgrade** the TV may wipe sideloaded apps: re-enable Developer Mode if needed and run
 `bun run tv-install` again.
+
+## Install on a Google TV
+
+The same files run inside an Android app: see `tv/android/README.md` (`bun run gtv-install <tv-ip>`). A change in this
+folder needs that install again too.
 
 ## What the shell shows
 

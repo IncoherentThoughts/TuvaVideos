@@ -1,7 +1,7 @@
 // Typed filters in the search box (spec 5.2, 6.2). Pure.
 //   #songs #videos #artists #tracks #albums   restrict the dropdown groups
 //   #lyrics                                    match lyric text only
-//   #available #unshared #fav #type:<t> #artist:<Name_With_Underscores>
+//   #available #unshared #fav #type:<t> #artist:<Name_With_Underscores> (a real underscore: \_)
 // Any unknown #word stays in the search text.
 
 export const GROUPS = ["songs", "videos", "artists", "tracks", "albums"] as const;
@@ -25,7 +25,7 @@ export interface ParsedQuery {
   unshared: boolean;
   fav: boolean;
   types: VideoType[];
-  /** Artist names with underscores turned back into spaces. */
+  /** Artist names, decoded from their underscore form. */
   artists: string[];
 }
 
@@ -34,6 +34,11 @@ export interface FilterChip {
   token: string;
   label: string;
 }
+
+// An Artist name as one token (typed filter, grid address): spaces are underscores, a real underscore or backslash
+// takes a backslash.
+export const artistToSlug = (name: string) => name.replace(/[\\_]/g, "\\$&").replace(/ /g, "_");
+export const artistFromSlug = (slug: string) => slug.replace(/\\([\\_])|_/g, (_, real) => real ?? " ");
 
 export function parseQuery(q: string): ParsedQuery {
   const out: ParsedQuery = { text: "", groups: [], lyricsOnly: false, available: false, unshared: false, fav: false, types: [], artists: [] };
@@ -56,7 +61,7 @@ export function parseQuery(q: string): ParsedQuery {
         continue;
       }
       if (key === "artist" && val) {
-        out.artists.push(val.replace(/_/g, " "));
+        out.artists.push(artistFromSlug(val));
         continue;
       }
       words.push(w);
@@ -97,7 +102,7 @@ export function filterChips(p: ParsedQuery): FilterChip[] {
   if (p.unshared) chips.push({ token: "#unshared", label: "#unshared" });
   if (p.fav) chips.push({ token: "#fav", label: "#fav" });
   for (const t of p.types) chips.push({ token: `#type:${t}`, label: `#type:${t}` });
-  for (const a of p.artists) chips.push({ token: `#artist:${a.replace(/ /g, "_")}`, label: `#artist:${a}` });
+  for (const a of p.artists) chips.push({ token: `#artist:${artistToSlug(a)}`, label: `#artist:${a}` });
   return chips;
 }
 

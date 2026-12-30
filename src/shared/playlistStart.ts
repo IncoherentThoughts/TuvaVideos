@@ -6,9 +6,9 @@ import type { Entry, PlaylistSource } from "./playlist";
 /** Most Entries a search-results Playlist holds (the results page's own cap). */
 export const SEARCH_ENTRY_CAP = 500;
 
-/** Does the Library grid apply any filter? (`song` and `artist` narrow it too; sort only reorders.) */
+/** Does the Library grid apply any filter? (`song` and `artists` narrow it too; sort only reorders.) */
 export function libraryFiltered(st: LibraryState): boolean {
-  return st.types.length > 0 || st.availableOnly || st.fav || st.artist != null || st.song != null;
+  return st.types.length > 0 || st.availableOnly || st.fav || st.artists.length > 0 || st.song != null;
 }
 
 export const videoEntries = (videoIds: readonly string[]): Entry[] => videoIds.map((videoId) => ({ videoId }));

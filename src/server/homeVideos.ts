@@ -4,7 +4,7 @@ import type { ChapterDto, CopyDto, VideoDto } from "../shared/types";
 import type { HomeIndexChapter, HomeIndexDto, HomeIndexVideo, Identity } from "../shared/homeIndex";
 import type { HomeSnapshot } from "./downloads/homeFetch";
 import type { HomeCopyRow, HomeView } from "./homeServer";
-import { foldText } from "./search";
+import { textMatches } from "../shared/score";
 import { rankCopies } from "./ranking";
 
 /** `/home/thumbs/<id>/poster.webp?v=<key>`: the Home Server's poster, proxied by this Mac's localhost app. */
@@ -92,10 +92,10 @@ export function withHome<T extends VideoDto>(v: T, view: HomeView, server: strin
   return cs?.length ? { ...v, home: { copies: cs.length, server }, homeCopies: homeCopies(cs) } : v;
 }
 
-/** Search's share of the `home_video` rows (§5.2): a folded title or Latin title containing the needle. */
+/** Search's share of the `home_video` rows (§5.2): a title or Latin title matching the needle. */
 export function homeOnlySearch(view: HomeView, needle: string): HomeView["homeOnly"] {
   if (!needle) return [];
-  return view.homeOnly.filter((e) => foldText(e.row.title).includes(needle) || (!!e.row.title_latin && foldText(e.row.title_latin).includes(needle)));
+  return view.homeOnly.filter((e) => textMatches(e.row.title, needle) || (!!e.row.title_latin && textMatches(e.row.title_latin, needle)));
 }
 
 /** This Mac's own Videos' identities, for matching. */

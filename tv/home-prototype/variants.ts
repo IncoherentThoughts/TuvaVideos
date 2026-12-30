@@ -42,7 +42,7 @@ function favCard(f: FavoriteItem): string {
 }
 export function describeLib(): string {
   const bits = [];
-  if (lib.artist) bits.push(`Artist ${lib.artist}`);
+  for (const a of lib.artists) bits.push(`Artist ${a}`);
   if (lib.types.length) bits.push(lib.types.join(", "));
   if (lib.fav) bits.push("favorites");
   if (lib.availableOnly) bits.push("available");
@@ -59,9 +59,9 @@ const libChips = (): Chip[] => [
   { key: "fav", label: () => (lib.fav ? "★ Favorites only" : "☆ Favorites: all"), cycle: () => { lib.fav = !lib.fav; } },
 ];
 const chipsHtml = (chips: Chip[]) =>
-  `<div class="chips" data-group="chips" data-linear="h">${chips.map((c) => `<button class="chip${c.key === "type" && lib.types.length || c.key === "fav" && lib.fav ? " on" : ""}" data-f data-chip="${c.key}">${c.label()}</button>`).join("")}${lib.artist ? `<button class="chip on" data-f data-chip="artist">Artist: ${esc(lib.artist)} ×</button>` : ""}</div>`;
+  `<div class="chips" data-group="chips" data-linear="h">${chips.map((c) => `<button class="chip${c.key === "type" && lib.types.length || c.key === "fav" && lib.fav ? " on" : ""}" data-f data-chip="${c.key}">${c.label()}</button>`).join("")}${lib.artists.length ? `<button class="chip on" data-f data-chip="artist">Artist: ${esc(lib.artists.join(" + "))} ×</button>` : ""}</div>`;
 function cycleChip(chips: Chip[], key: string) {
-  if (key === "artist") lib.artist = null;
+  if (key === "artist") lib.artists = [];
   else chips.find((c) => c.key === key)?.cycle();
   syncUrl();
 }
@@ -152,14 +152,14 @@ ${tab === "library" ? chipsHtml(chips) : ""}
     onBack() {
       const f = getFocused();
       if (f && !f.closest(".va-top")) {
-        if (lib.artist && tab === "library") { lib.artist = null; syncUrl(); tab = "artists"; render(); focus(lastFocus.artists ?? tabButton("artists")); return true; }
+        if (lib.artists.length && tab === "library") { lib.artists = []; syncUrl(); tab = "artists"; render(); focus(lastFocus.artists ?? tabButton("artists")); return true; }
         focus(tabButton(tab));
         return true;
       }
       return false;
     },
     onShow() { focus(lastFocus[tab] ?? tabButton(tab)); },
-    openArtist(name) { lib.artist = name; syncUrl(); tab = "library"; render(); focus(focusables(grid())[0] ?? tabButton(tab)); },
+    openArtist(name) { lib.artists = [name]; syncUrl(); tab = "library"; render(); focus(focusables(grid())[0] ?? tabButton(tab)); },
     state: () => ({ tab, lib: { ...lib }, focused: getFocused()?.dataset }),
   };
 }

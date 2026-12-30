@@ -6,7 +6,8 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { parseQuery } from "../shared/filters";
-import { escapeHtml, highlightHtml, matchRanges } from "../shared/fold";
+import { escapeHtml, highlightHtml } from "../shared/fold";
+import { textMatches } from "../shared/score";
 import type { SearchResponse, SearchRow, VideoDto } from "../shared/types";
 import { hasArtistNamed } from "../shared/libraryView";
 import { Card } from "./Library";
@@ -19,7 +20,7 @@ import { Link, navigate, playHref, searchHref } from "./router";
 import { fmtDuration, NoteIcon } from "./ui";
 import { useWindowed } from "./windowed";
 
-const LIMIT = 500;
+const LIMIT = 1_000_000; // every match: the grid is windowed
 
 type ChapterRow = Extract<SearchRow, { kind: "chapter" }>;
 type SongRow = Extract<SearchRow, { kind: "song" }>;
@@ -113,7 +114,7 @@ export function SearchResults({ q, sort }: { q: string; sort: "rank" | "views" }
   const [res, setRes] = useState<SearchResponse | null>(null);
   const [failed, setFailed] = useState(false);
 
-  // Videos and Songs (a Song match stands for the Videos performing it) with a page-sized cap instead of the dropdown's.
+  // Videos and Songs (a Song match stands for the Videos performing it), without the dropdown's row cap.
   useEffect(() => {
     setRes(null);
     setFailed(false);
@@ -139,8 +140,8 @@ export function SearchResults({ q, sort }: { q: string; sort: "rank" | "views" }
     return resultMatches(res, videos).flatMap((m) => {
       const v = byId.get(m.id);
       if (!v || !passes(v, m)) return [];
-      const inTitle = !!res.needle && matchRanges(v.title, res.needle).length > 0;
-      const inLatin = !!res.needle && !inTitle && !!v.titleLatin && matchRanges(v.titleLatin, res.needle).length > 0;
+      const inTitle = textMatches(v.title, res.needle);
+      const inLatin = !inTitle && !!v.titleLatin && textMatches(v.titleLatin, res.needle);
       if (inLatin) m.latin = v.titleLatin!;
       m.startS = resultStart(m, inTitle || inLatin);
       return [{ v, m }];

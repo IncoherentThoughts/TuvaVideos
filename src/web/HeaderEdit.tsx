@@ -378,7 +378,7 @@ function ArtistField({ v, apply }: { v: VideoDto; apply: (p: () => Promise<Video
       <span class="lbl">Artists:</span>
       {v.artists.map((a: ArtistRef) => (
         <span class={`achip tag${a.suggested ? " sug" : ""}`} key={a.id} style={{ "--c": `var(--t${artistSlot(a.name)})` }} title={artistTitle(a)}>
-          <Link href={`/${libraryQuery({ ...defaultLibraryState(), artist: a.name })}`} class="achip-main taglink" title={`Every Video by ${a.name}`}>
+          <Link href={`/${libraryQuery({ ...defaultLibraryState(), artists: [a.name] })}`} class="achip-main taglink" title={`Every Video by ${a.name}`}>
             {a.name}
             {a.proposed && <ProposedMark tag />}
             {a.suggested && <i class="sugmark">suggested</i>}

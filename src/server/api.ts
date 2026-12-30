@@ -641,7 +641,7 @@ export function createHandler(s: Services) {
           return json(items);
         }
         if (p === "/api/search") {
-          const r = runSearch(s.db, { isRootAvailable: (id) => s.roots.isAvailable(id) }, url.searchParams.get("q") ?? "", { cap: Math.min(500, Number(url.searchParams.get("limit")) || 0) });
+          const r = runSearch(s.db, { isRootAvailable: (id) => s.roots.isAvailable(id) }, url.searchParams.get("q") ?? "", { cap: Number(url.searchParams.get("limit")) || 0 });
           // §5.2: the Home Server's own Videos (`home_video`) join the Videos group by title
           const h = homeViewFor(req);
           const hits = h ? homeOnlySearch(h.view, r.needle) : [];

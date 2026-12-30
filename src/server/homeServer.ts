@@ -230,8 +230,8 @@ export class HomeServer {
     this.deps.db.transaction(() => {
       this.deps.db.query("DELETE FROM home_copy").run();
       this.deps.db.query("DELETE FROM home_video").run();
-      this.deps.db.query("DELETE FROM home_me").run(); // §6: the old Home Server's own Videos' Resume and Favorites
-      for (const k of ["home_index_etag", "home_index_at", "home_index_server"]) setKey(this.deps.db, k, null);
+      // `home_me` stays (§6): a star or place there may exist nowhere else; the next pull asks for everything again
+      for (const k of ["home_index_etag", "home_index_at", "home_index_server", "home_state_since"]) setKey(this.deps.db, k, null);
     })();
   }
 

@@ -54,6 +54,33 @@ export function newer(incomingAt: string | null | undefined, storedAt: string | 
   return a > b;
 }
 
+/** Two clocks closer than this are taken to agree: ordinary jitter must not move any time (audit F08-09). */
+export const CLOCK_TOLERANCE_MS = 2_000;
+
+/**
+ * How far the Home Server's clock is ahead of this Mac's, in ms, from one request: its `now` against the middle of the
+ * round trip (`sent` and `answered`, this Mac's clock). `last` is the offset in use: a measurement close to it keeps
+ * it, so a time sent and pulled back is the same time again, however often.
+ */
+export function clockOffset(serverNow: string, sent: number, answered: number, last: number): number {
+  const at = Date.parse(serverNow);
+  if (!Number.isFinite(at)) return last;
+  const measured = Math.round(at - (sent + answered) / 2);
+  if (Math.abs(measured) < CLOCK_TOLERANCE_MS) return 0;
+  return Math.abs(measured - last) < CLOCK_TOLERANCE_MS ? last : measured;
+}
+
+/** A Resume, Favorite or replace entry with its times moved by `ms` (one machine's clock to the other's). */
+export function shiftTimes<T extends { resumeAt?: string; favoriteAt?: string; favoritedAt?: string | null }>(row: T, ms: number): T {
+  if (!ms) return row;
+  const out: Record<string, unknown> = { ...row };
+  for (const k of ["resumeAt", "favoriteAt", "favoritedAt"]) {
+    const t = typeof out[k] === "string" ? Date.parse(out[k] as string) : NaN;
+    if (Number.isFinite(t)) out[k] = new Date(t + ms).toISOString();
+  }
+  return out as T;
+}
+
 /** The outbox key: a later write of the same thing supersedes an earlier one. */
 export const outboxKey = (kind: "resume" | "favorite", video: Identity, startMs: number | null = null) =>
   `${kind}|${video.id}|${startMs ?? ""}`;

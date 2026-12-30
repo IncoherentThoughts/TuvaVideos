@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { TYPES, type VideoType } from "../shared/filters";
 import type { ArtistRef, SearchRow, VideoDto, VideoPatch } from "../shared/types";
 import { api, apiError, loadArtists, replaceVideo } from "./data";
+import { focusOnMount } from "./focus";
 import { TypeTag, artistSlot, artistTitle, CheckIcon } from "./ui";
 import { Link } from "./router";
 import { defaultLibraryState, libraryQuery } from "../shared/libraryView";
@@ -243,7 +244,7 @@ function TitleField({ v, patch }: { v: VideoDto; patch: (p: VideoPatch) => Promi
   return (
     <input
       class="title-edit"
-      autoFocus
+      ref={focusOnMount}
       value={text}
       aria-label="Title"
       onInput={(e) => setText((e.target as HTMLInputElement).value)}
@@ -303,7 +304,7 @@ function TypeField({ v, patch }: { v: VideoDto; patch: (p: VideoPatch) => Promis
       {open && (
         <div class={`menu${up ? " up" : ""}`} role="menu" ref={pop} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setOpen(false))}>
           {TYPES.map((t: VideoType) => (
-            <button key={t} role="menuitemradio" aria-checked={t === v.type} class={t === v.type ? "on" : ""} autoFocus={t === v.type} onClick={() => (setOpen(false), void patch({ type: t }))}>
+            <button key={t} role="menuitemradio" aria-checked={t === v.type} class={t === v.type ? "on" : ""} ref={t === v.type ? focusOnMount : undefined} onClick={() => (setOpen(false), void patch({ type: t }))}>
               <TypeTag type={t} />
             </button>
           ))}

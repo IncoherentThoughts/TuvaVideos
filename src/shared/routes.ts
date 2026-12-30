@@ -29,5 +29,14 @@ export function isClientRoute(path: string): boolean {
   return PAGES.has(p) || PLAY_PATH.test(p) || LYRICS_PATH.test(p);
 }
 
+/** The server's own prefixes: a miss under one of them is an API, media or asset miss, never a page. */
+const SERVER_PATHS = /^\/(api|copy|thumbs|live|home|themes|fonts)\//;
+
+/**
+ * Whether a path that nothing else answered can be a mistyped page address (the app's "No such page", with 404): not
+ * under the server's prefixes, and not a file name.
+ */
+export const canBePage = (path: string): boolean => path !== "/api" && !SERVER_PATHS.test(path) && !/\.[^/]*\/*$/.test(path);
+
 /** Whether the server answers the path with the app shell (`index.html`). */
 export const servesShell = (path: string): boolean => path === "/index.html" || isClientRoute(path);

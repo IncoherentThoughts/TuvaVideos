@@ -4,6 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { SongDto } from "../shared/types";
 import { LyricsReader } from "./Lyrics";
 import { api, apiError } from "./data";
+import { songSourceText } from "./emptyTexts";
 import { Link, navigate, playHref } from "./router";
 
 export function LyricsPage({ songId }: { songId: string }) {
@@ -28,8 +29,7 @@ export function LyricsPage({ songId }: { songId: string }) {
   return (
     <div class="page lyrics-page">
       <p class="muted">
-        {song?.local ? "A local Song: created in this library, not in the archive. " : ""}
-        {song && song.videos.length === 0 ? "No Video in your library performs this Song." : song?.local ? "" : "Lyrics from the archive."}
+        {songSourceText(song)}
         {song?.local && song.videos.length === 0 && !confirm && (
           <>
             {" "}

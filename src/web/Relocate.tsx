@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { VideoDto } from "../shared/types";
 import { api, apiError, loadVideos, replaceVideo } from "./data";
+import { focusOnMount } from "./focus";
 
 const dirOf = (p: string) => p.slice(0, Math.max(1, p.lastIndexOf("/")));
 
@@ -92,7 +93,7 @@ export function RelocateButton({ video: v, onChange }: { video: VideoDto; onChan
           )}
           <input
             class="pk-in"
-            autoFocus
+            ref={focusOnMount}
             spellcheck={false}
             value={path}
             aria-label="Full path of the file"

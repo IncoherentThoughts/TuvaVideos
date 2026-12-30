@@ -238,6 +238,12 @@ export async function loadArtists() {
 
 export const reloadAll = () => Promise.all([loadVideos(), loadArtists()]);
 
+/** Favorites changed in bulk (Import Favorites): reload the library's stars and have the list screens refetch. */
+export function favoritesChanged() {
+  void loadVideos();
+  set({ favVersion: state.favVersion + 1 });
+}
+
 /** Toggles a Favorite everywhere: optimistic in the in-memory library, then the server's answer. */
 export async function toggleFavorite(kind: "video" | "chapter", id: string) {
   const setFav = (favoritedAt: string | null) => {

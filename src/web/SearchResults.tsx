@@ -4,7 +4,7 @@
 // first matching lyric line of a Song the Video performs. A Video reached only through a Chapter (its own title did not
 // match) opens at that Chapter's start, like the dropdown's chapter rows do.
 import type { JSX } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { parseQuery } from "../shared/filters";
 import { escapeHtml, highlightHtml } from "../shared/fold";
 import { textMatches } from "../shared/score";
@@ -19,6 +19,7 @@ import { startShuffle } from "./playlist";
 import { Link, navigate, playHref, searchHref } from "./router";
 import { fmtDuration, NoteIcon } from "./ui";
 import { useWindowed } from "./windowed";
+import { useRestoreScroll } from "./scrollKeep";
 
 const LIMIT = 1_000_000; // every match: the grid is windowed
 
@@ -112,6 +113,7 @@ function Why({ m, needle }: { m: ResultMatch; needle: string }) {
 export function SearchResults({ q, sort }: { q: string; sort: "rank" | "views" }) {
   const { videos } = useStore();
   const [res, setRes] = useState<SearchResponse | null>(null);
+  const answered = useRef(""); // the query `res` answers: Back to another search renders once with the old one
   const [failed, setFailed] = useState(false);
 
   // Videos and Songs (a Song match stands for the Videos performing it), without the dropdown's row cap.
@@ -124,7 +126,10 @@ export function SearchResults({ q, sort }: { q: string; sort: "rank" | "views" }
     const query = parsed.groups.length || parsed.lyricsOnly ? q : `${q} #videos #songs`;
     api
       .search(query, ac.signal, LIMIT)
-      .then(setRes)
+      .then((r) => {
+        answered.current = q;
+        setRes(r);
+      })
       .catch(() => !ac.signal.aborted && setFailed(true));
     return () => ac.abort();
   }, [q]);
@@ -153,6 +158,7 @@ export function SearchResults({ q, sort }: { q: string; sort: "rank" | "views" }
   const { limit, sentinel } = useWindowed(`${q}|${sort}`, shown.length);
   const loading = !failed && (!res || !videos) && q.trim() !== "";
   const needle = res?.needle ?? "";
+  useRestoreScroll(!loading && answered.current === q);
   // "shuffle results" (spec 4.8): the list as shown, capped; a Video reached through a Chapter still starts at its beginning.
   const shuffleResults = () => {
     savePlayingFrom("search", ids);

@@ -12,6 +12,7 @@ import { api, apiError, useStore } from "./data";
 import { focusOnMount } from "./focus";
 import { openLyrics } from "./lyricsNav";
 import { navigate } from "./router";
+import { useRestoreScroll } from "./scrollKeep";
 import { Poster } from "./ui";
 
 const SORT_LABEL: Record<SongSort, string> = { name: "Name", videos: "Videos", chapters: "Chapters", added: "Latest Video" };
@@ -97,6 +98,7 @@ export function Songs({ search }: { search: string }) {
       alive = false;
     };
   }, []);
+  useRestoreScroll(songs !== null);
   const shown = useMemo(() => (songs ? viewSongs(songs, st) : []), [songs, st]);
   const go = (patch: Partial<SongsState>) => navigate(`/songs${songsQuery({ ...st, ...patch })}`, { replace: true });
   return (

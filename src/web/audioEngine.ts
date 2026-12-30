@@ -46,6 +46,11 @@ export class AudioEngine {
     this.src = ctx.createMediaElementSource(video);
     this.pre = g();
     this.src.connect(this.pre);
+    // the splitter passes channels through unmixed: make the input stereo first, so a mono Copy reaches both sides
+    // (and a quad or 5.1 one is downmixed as speakers, not cut to its front pair)
+    this.pre.channelCount = 2;
+    this.pre.channelCountMode = "explicit";
+    this.pre.channelInterpretation = "speakers";
 
     const splitIn = ctx.createChannelSplitter(2);
     this.pre.connect(splitIn);

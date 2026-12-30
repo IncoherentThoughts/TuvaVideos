@@ -38,10 +38,10 @@ export function homeApprovals(target: HomeServerTarget, fetchFn: typeof fetch = 
   return base ? call(base, "/api/approvals", {}, fetchFn) : Promise.resolve(none(false));
 }
 
-export async function answerHomeApproval(target: HomeServerTarget, ip: string, allow: boolean, fetchFn: typeof fetch = fetch): Promise<HomeApprovalsDto> {
+export async function answerHomeApproval(target: HomeServerTarget, ip: string, allow: boolean, mac = false, fetchFn: typeof fetch = fetch): Promise<HomeApprovalsDto> {
   const base = target();
   if (!base) return none(false);
-  const answered = await call(base, `/api/approvals/${encodeURIComponent(ip)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ allow }) }, fetchFn);
+  const answered = await call(base, `/api/approvals/${encodeURIComponent(ip)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ allow, mac }) }, fetchFn);
   // a refused answer (already answered on another Mac: 404) still returns what is pending now
   return answered.connected ? answered : call(base, "/api/approvals", {}, fetchFn);
 }

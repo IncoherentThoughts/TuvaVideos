@@ -318,18 +318,23 @@ export class TvServer {
     return { server: computerName(), pending: this.pendingList() };
   }
 
-  /** False, and nothing stored, for an empty address or this machine's own (`isOwnAddress`). */
-  approve(ip: string): boolean {
+  /**
+   * Allow grants what the prompt showed: a Mac only when `shownMac` says it showed one and the entry still is one. An
+   * entry that turned into a Mac since (or a caller that does not say) is let in as a TV, and the Mac stays waiting.
+   * False, and nothing stored, for an empty address or this machine's own (`isOwnAddress`).
+   */
+  approve(ip: string, shownMac = false): boolean {
     ip = normalizeIp(ip.trim());
     if (!this.mayBeTv(ip)) return false;
-    const { model = null, mac = null } = this.pending.get(ip) ?? {};
+    const { model = null, mac: waiting = null } = this.pending.get(ip) ?? {};
+    const mac = shownMac ? waiting : null;
     const now = new Date().toISOString();
     // an Allow for a Mac also turns a TV's row into a Mac's; an Allow for a TV never changes the kind
     const asMac = mac == null ? "" : ", kind = 'mac', name = excluded.name, via = 'click'";
     this.deps.db
       .query(`INSERT INTO approved_device (ip, kind, name, model, via, approved_at, last_seen_at) VALUES (?, ?, ?, ?, 'click', ?, NULL) ON CONFLICT(ip) DO UPDATE SET model = COALESCE(excluded.model, model)${asMac}`)
       .run(ip, mac == null ? "tv" : "mac", mac, model, now);
-    this.pending.delete(ip);
+    if (mac != null || waiting == null) this.pending.delete(ip);
     this.denied.delete(ip);
     return true;
   }
@@ -526,14 +531,14 @@ export class TvServer {
     if (this.kindOf(ip) !== "mac") return json({ error: "Approved Macs only" }, 403);
     if (req.method === "POST") {
       const target = normalizeIp(decodeURIComponent(path.slice("/api/approvals/".length)));
-      let allow: unknown;
+      let allow: unknown, shownMac: unknown;
       try {
-        allow = ((await req.json()) as { allow?: unknown }).allow;
+        ({ allow, mac: shownMac } = (await req.json()) as { allow?: unknown; mac?: unknown });
       } catch {}
       if (typeof allow !== "boolean") return json({ error: "allow (true or false) is required" }, 400);
       if (!this.pending.has(target)) return json({ error: "no such pending approval" }, 404);
       if (allow) {
-        if (!this.approve(target)) return json({ error: "this machine's own address is never a TV" }, 422);
+        if (!this.approve(target, shownMac === true)) return json({ error: "this machine's own address is never a TV" }, 422);
       } else this.deny(target);
       log(`Library Server: ${allow ? "Allow" : "Deny"} for ${target}, from the Mac at ${ip}`);
     }

@@ -717,14 +717,14 @@ export function createHandler(s: Services) {
           const b = await readJson(req);
           if (!b || typeof b.ip !== "string" || !b.ip.trim()) return json({ error: "ip is required" }, 400);
           if (p === "/api/tv/approve") {
-            if (!s.tv.approve(b.ip)) return json({ error: "this machine's own address is never a TV" }, 422);
+            if (!s.tv.approve(b.ip, b.mac === true)) return json({ error: "this machine's own address is never a TV" }, 422);
           } else s.tv.deny(b.ip);
           return json(s.tv.state());
         }
         if ((m = p.match(/^\/api\/home\/approvals\/([0-9A-Fa-f.:%]{2,64})$/))) {
           const b = await readJson(req);
           if (!b || typeof b.allow !== "boolean") return json({ error: "allow (true or false) is required" }, 400);
-          return json(await answerHomeApproval(s.homeServer ?? s.home?.target ?? (() => null), decodeURIComponent(m[1]!), b.allow));
+          return json(await answerHomeApproval(s.homeServer ?? s.home?.target ?? (() => null), decodeURIComponent(m[1]!), b.allow, b.mac === true));
         }
         // The Home Server setting (home-server-spec §4.1): the field, the toggle, Test, and the connect / refresh.
         if (p === "/api/home") {

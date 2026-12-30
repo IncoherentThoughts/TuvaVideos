@@ -115,7 +115,7 @@ describe("Allow lets a Mac in", () => {
     expect((await s.ask(LAN, "/api/home/index", mac("Ada’s Air"))).status).toBe(403);
     await s.ask(LAN, "/api/videos"); // a later request without the header does not turn it back into a TV
     expect(s.tv.remoteApprovals().pending).toEqual([{ ip: LAN, model: null, mac: "Ada’s Air" }]);
-    s.tv.approve(LAN);
+    s.tv.approve(LAN, true);
     expect(s.rows()).toMatchObject([{ kind: "mac", name: "Ada’s Air", via: "click" }]);
     expect((await s.ask(LAN, "/api/home/index", mac())).status).toBe(200);
     expect((await s.ask(LAN, "/api/approvals", mac())).status).toBe(200);
@@ -128,7 +128,7 @@ describe("Allow lets a Mac in", () => {
     expect((await s.ask(LAN, "/api/videos", mac())).status).toBe(200);
     expect(s.rows()).toMatchObject([{ kind: "tv" }]);
     expect(s.tv.state().pending).toEqual([{ ip: LAN, model: null, mac: "Air" }]);
-    s.tv.approve(LAN);
+    s.tv.approve(LAN, true);
     expect(s.rows()).toMatchObject([{ kind: "mac", name: "Air" }]);
     expect((await s.ask(LAN, "/api/home/index", mac())).status).toBe(200);
   });
@@ -152,6 +152,40 @@ describe("Allow lets a Mac in", () => {
     expect((await s.ask(TAIL_MAC, "/api/home/index", mac())).status).toBe(200);
     expect(s.rows()).toMatchObject([{ kind: "mac", name: "MacBook Pro", via: "tailscale" }]);
     expect(s.tv.state().pending).toEqual([]);
+  });
+
+  test("Allow of a prompt that showed a TV stores a TV, and the Mac is asked for by name", async () => {
+    for (const shown of [false, undefined]) {
+      const s = server();
+      await s.ask(LAN, "/api/videos");
+      await s.ask(LAN, "/api/home/index", mac()); // turned into a Mac after the prompt was drawn
+      s.tv.approve(LAN, shown);
+      expect(s.rows()).toMatchObject([{ kind: "tv", name: null }]);
+      expect((await s.ask(LAN, "/api/home/index", mac())).status).toBe(403);
+      expect(s.tv.state().pending).toEqual([{ ip: LAN, model: null, mac: "Air" }]);
+      s.tv.approve(LAN, true);
+      expect(s.rows()).toMatchObject([{ kind: "mac", name: "Air" }]);
+    }
+  });
+
+  test("Allow of a Mac prompt for an entry that is no Mac stores a TV", async () => {
+    const s = server();
+    await s.ask(LAN, "/api/videos");
+    s.tv.approve(LAN, true);
+    expect(s.rows()).toMatchObject([{ kind: "tv" }]);
+  });
+
+  test("POST /api/approvals/:ip grants only the kind it names, and the proxy passes it on", async () => {
+    const s = server();
+    s.db.query("INSERT INTO approved_device (ip, kind, via, approved_at) VALUES (?, 'mac', 'click', '2026-12-01T00:00:00Z')").run(TAIL_MAC);
+    const viaProxy = (async (url: string, init?: RequestInit) => s.tv.fetch(new Request(url.replace("mini", "100.101.1.1"), { ...init, signal: null }), TAIL_MAC)) as unknown as typeof fetch;
+    const allow = (ip: string, shown?: boolean) => answerHomeApproval(() => "http://mini:4401", ip, true, shown, viaProxy);
+    await s.ask(LAN, "/api/home/index", mac());
+    await allow(LAN);
+    expect(s.tv.state().pending).toEqual([{ ip: LAN, model: null, mac: "Air" }]);
+    await allow(LAN, true);
+    expect(s.tv.state().pending).toEqual([]);
+    expect(s.rows().find((r) => r.ip === LAN)).toMatchObject({ kind: "mac" });
   });
 
   test("a request with an Origin is not a companion", async () => {
@@ -178,7 +212,7 @@ describe("Allow lets a Mac in", () => {
       return Response.json({ server: "mini", pending: [{ ip: LAN, model: null, mac: "Air" }] });
     }) as unknown as typeof fetch;
     const got = await homeApprovals(() => "http://mini:4401", fetchFn);
-    await answerHomeApproval(() => "http://mini:4401", LAN, true, fetchFn);
+    await answerHomeApproval(() => "http://mini:4401", LAN, true, true, fetchFn);
     expect(sent).toEqual(Array(2).fill(encodeURIComponent(computerName())));
     expect(homePromptText(got)).toBe(`Allow Mac “Air” at ${LAN} on mini?`);
   });

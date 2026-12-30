@@ -44,7 +44,7 @@ export function HomeApprovals() {
   const answer = async (allow: boolean) => {
     setBusy(true);
     try {
-      setS(await api.homeApprove(first.ip, allow));
+      setS(await api.homeApprove(first.ip, allow, first.mac != null));
     } catch (e) {
       alert(`Home Server: ${apiError(e)}`);
     }

@@ -38,13 +38,14 @@ export const TV_PROFILE: PlaybackProfile = {
 const GOOGLE_MP4 = { video: ["h264", "vp9", "av1"], audio: ["aac", "mp3", "opus"] };
 
 /**
- * The Google TV app (a WebView): a cautious starting point, to be widened once the TV is measured (#312). MKV, HEVC,
- * AC3 and EAC3 go through a Live stream, whose segments hls.js reads: h264 with AAC or MP3 only. Never stored: judged
- * per request.
+ * The Google TV app (a WebView), as measured on a Sony BRAVIA XR-65A80CL with WebView 159 (#318): every codec pair here
+ * played from the library's own files with sound and seeking, at 1080p60. E-AC3 played without sound, and HEVC, AC3
+ * and MKV with other audio are not measured, so those go through a Live stream, whose segments hls.js reads: h264 with
+ * AAC or MP3 only. Never stored: judged per request.
  */
 export const GOOGLE_TV_PROFILE: PlaybackProfile = {
   version: 1,
-  rules: { mp4: GOOGLE_MP4, m4v: GOOGLE_MP4, mov: GOOGLE_MP4, webm: { video: ["vp9", "av1"], audio: ["opus", "vorbis"] } },
+  rules: { mkv: { video: ["h264", "vp9", "av1"], audio: ["aac", "opus"] }, mp4: GOOGLE_MP4, m4v: GOOGLE_MP4, mov: GOOGLE_MP4, webm: { video: ["vp9", "av1"], audio: ["opus", "vorbis"] } },
   limits: { longEdge: 4096, fps: { h264: 60, vp9: 60, av1: 60 } },
   liveCopy: { video: ["h264"], audio: ["aac", "mp3"] },
 };

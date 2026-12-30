@@ -74,24 +74,35 @@ describe("the Google TV profile", () => {
     for (const m of ["Samsung 85R85H", "LG OLED", "", null, undefined]) expect(profileForModel(m)).toBe(TV_PROFILE);
   });
 
+  test("plays the library's MKV codecs as they are, but not E-AC3 (silent in the WebView) or HEVC", () => {
+    const mkv = (videoCodec: string, audioCodec: string) => {
+      const d = decideTvPlayback({ ext: "mkv", videoCodec, audioCodec, width: 1920, height: 1080, frameRate: 60 }, GOOGLE_TV_PROFILE);
+      return [d.video, d.audio];
+    };
+    for (const v of ["h264", "vp9", "av1"]) for (const a of ["aac", "opus"]) expect(mkv(v, a)).toEqual(["directplay", "directplay"]);
+    expect(mkv("vp9", "eac3")).toEqual(["directplay", "transcode"]);
+    expect(mkv("hevc", "aac")).toEqual(["transcode", "directplay"]);
+  });
+
   test("never copies HEVC, AC3, EAC3 or Opus into a segment", () => {
-    for (const [videoCodec, audioCodec, mode, audio] of [
-      ["hevc", "aac", "encode", "aac"],
-      ["h264", "ac3", "copy", "aac"],
-      ["h264", "eac3", "copy", "aac"],
-      ["h264", "opus", "copy", "aac"],
-      ["h264", "mp3", "copy", "copy"],
+    for (const [ext, videoCodec, audioCodec, mode, audio] of [
+      ["mkv", "hevc", "aac", "encode", "aac"],
+      ["mkv", "h264", "ac3", "copy", "aac"],
+      ["mkv", "h264", "eac3", "copy", "aac"],
+      ["mkv", "h264", "opus", "copy", "aac"],
+      ["mkv", "h264", "mp3", "copy", "aac"], // not measured in an MKV, so not trusted from one
+      ["ts", "h264", "mp3", "copy", "copy"],
     ] as const) {
-      const decision = decideTvPlayback({ ext: "mkv", videoCodec, audioCodec, width: 1920, height: 1080, frameRate: 25 }, GOOGLE_TV_PROFILE);
+      const decision = decideTvPlayback({ ext, videoCodec, audioCodec, width: 1920, height: 1080, frameRate: 25 }, GOOGLE_TV_PROFILE);
       const plan = planLive({ durationS: 30, width: 1920, height: 1080, videoCodec, audioCodec, sizeBytes: 1_000_000, decision }, "orig", 1080, GOOGLE_TV_PROFILE);
-      expect([videoCodec, audioCodec, plan.mode, plan.audio]).toEqual([videoCodec, audioCodec, mode, audio]);
+      expect([ext, videoCodec, audioCodec, plan.mode, plan.audio]).toEqual([ext, videoCodec, audioCodec, mode, audio]);
     }
   });
 
   test("the Copy's tv answer differs per device, on header-less requests and in the lists", async () => {
     expect((await tvOfCopy(SAMSUNG, ids.hevc)).order).toBe("file");
     expect(await tvOfCopy(GOOGLE, ids.hevc)).toMatchObject({ order: "live", decision: { video: "transcode" } });
-    expect((await tvOfCopy(GOOGLE, ids.h264)).order).toBe("live");
+    expect((await tvOfCopy(GOOGLE, ids.h264)).order).toBe("file");
     expect((await tvOfCopy(GOOGLE, ids.mp4)).order).toBe("file");
     const orders = async (ip: string) => {
       const videos = (await (await tv(ip, "/api/videos")).json()) as { copies: { id: number; tv: { order: string } }[] }[];

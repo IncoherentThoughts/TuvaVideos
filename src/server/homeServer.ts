@@ -1,6 +1,7 @@
 // This Mac's Home Server (docs/home-server-spec.md §4.1, §5.1): the stored setting (an address, or "This Mac is the
 // Home Server"), its connection state, and the home index fetched from it into `home_copy` / `home_video`.
 // The browser never calls another machine: everything goes through this Mac's localhost app.
+import { companionHeaders } from "./companion";
 import type { Db } from "./db";
 import type { HomeServerTarget } from "./homeApprovals";
 import { log } from "./log";
@@ -164,7 +165,7 @@ export class HomeServer {
     return this.deps.now?.() ?? Date.now();
   }
   private fetch(url: string, init: RequestInit = {}, ms = TIMEOUT_MS) {
-    return (this.deps.fetch ?? fetch)(url, { ...init, signal: AbortSignal.timeout(ms) });
+    return (this.deps.fetch ?? fetch)(url, { ...init, headers: companionHeaders(init.headers), signal: AbortSignal.timeout(ms) });
   }
 
   /** The stored Home Server field (§4.1). */

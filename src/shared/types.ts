@@ -342,11 +342,18 @@ export interface ApprovedDeviceDto {
   lastSeenAt: string | null;
 }
 
+/** A device waiting for Allow: a TV (with its model), or a Mac, when `mac` holds the computer name its companion sent. */
+export interface PendingDeviceDto {
+  ip: string;
+  model: string | null;
+  mac?: string;
+}
+
 /** The Library Server's `GET /api/approvals` (home-server-spec §3.2), for Approved Macs. */
 export interface RemoteApprovalsDto {
   /** The server Mac's computer name: "Allow TV at ‹IP› on ‹name›?". */
   server: string;
-  pending: { ip: string; model: string | null }[];
+  pending: PendingDeviceDto[];
 }
 
 /** `GET /api/home/approvals` (localhost): the Home Server's pending approvals, as this Mac sees them. */
@@ -356,7 +363,7 @@ export interface HomeApprovalsDto {
   /** False when the Home Server did not answer, or refused this Mac. */
   connected: boolean;
   server: string | null;
-  pending: { ip: string; model: string | null }[];
+  pending: PendingDeviceDto[];
 }
 
 /** `GET /api/tv` (localhost listener only). */
@@ -367,7 +374,7 @@ export interface TvStateDto {
   port: number | null;
   /** The Mac's LAN IPv4 addresses. */
   addresses: string[];
-  pending: { ip: string; model: string | null }[];
+  pending: PendingDeviceDto[];
   approved: ApprovedDeviceDto[];
   /** An Approved TV that made a request in the last 60 s; `title` is the Video whose stream it asked for last. */
   playing: { ip: string; model: string | null; title: string | null } | null;

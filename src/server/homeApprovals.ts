@@ -2,6 +2,7 @@
 // Library Server for pending TV approvals (`GET /api/approvals`) and sends Allow / Deny (`POST /api/approvals/:ip`),
 // so the browser never talks to another machine. The Home Server's address is injected (`HomeServerTarget`): the app
 // passes the stored setting (`HomeServer.target`, src/server/homeServer.ts), which `TUVA_HOME_SERVER` overrides.
+import { cleanMacName, companionHeaders } from "./companion";
 import type { HomeApprovalsDto, RemoteApprovalsDto } from "../shared/types";
 
 /** The Home Server's Library Server base URL (`http://mini.tailnet.ts.net:4401`), or null when none is set. */
@@ -19,12 +20,12 @@ const none = (configured: boolean): HomeApprovalsDto => ({ configured, connected
 function parse(body: unknown): RemoteApprovalsDto | null {
   const b = body as RemoteApprovalsDto | null;
   if (!b || typeof b.server !== "string" || !Array.isArray(b.pending)) return null;
-  return { server: b.server, pending: b.pending.filter((p) => p && typeof p.ip === "string").map((p) => ({ ip: p.ip, model: typeof p.model === "string" ? p.model : null })) };
+  return { server: b.server, pending: b.pending.filter((p) => p && typeof p.ip === "string").map((p) => ({ ip: p.ip, model: typeof p.model === "string" ? p.model : null, ...(typeof p.mac === "string" ? { mac: cleanMacName(p.mac) } : {}) })) };
 }
 
 async function call(base: string, path: string, init: RequestInit, fetchFn: typeof fetch): Promise<HomeApprovalsDto> {
   try {
-    const r = await fetchFn(`${base}${path}`, { ...init, signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS) });
+    const r = await fetchFn(`${base}${path}`, { ...init, headers: companionHeaders(init.headers), signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS) });
     const b = r.ok ? parse(await r.json()) : null;
     return b ? { configured: true, connected: true, ...b } : none(true);
   } catch {

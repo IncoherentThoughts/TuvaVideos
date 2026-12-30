@@ -2,6 +2,7 @@
 // goes to this Mac's library.db first, then to the Home Server through `home_outbox` (sent in order, kept while it
 // cannot be reached); at connect and on each focus check this Mac pulls `GET /api/me/state?since=` and applies the
 // newer rows. Favorites wait for the first-connect replace (§6.2). Never on a timer.
+import { companionHeaders } from "./companion";
 import { writeFileSync } from "node:fs";
 import type { Db } from "./db";
 import type { HomeServer } from "./homeServer";
@@ -42,7 +43,7 @@ export class HomeSync {
     return this.deps.db;
   }
   private fetch(url: string, init: RequestInit = {}) {
-    return (this.deps.fetch ?? fetch)(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return (this.deps.fetch ?? fetch)(url, { ...init, headers: companionHeaders(init.headers), signal: AbortSignal.timeout(TIMEOUT_MS) });
   }
 
   /** §6.2: the first-connect replace has run against the Home Server set now. */

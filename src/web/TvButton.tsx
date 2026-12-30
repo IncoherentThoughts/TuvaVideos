@@ -84,7 +84,7 @@ export function TvButton() {
     <span class="tvwrap" ref={box}>
       {on && first ? (
         <span class="tvprompt" role="alert" title={first.model ?? undefined}>
-          Allow TV at {first.ip}?{tv.pending.length > 1 ? ` (+${tv.pending.length - 1})` : ""}
+          Allow {first.mac ? `Mac “${first.mac}”` : "TV"} at {first.ip}?{tv.pending.length > 1 ? ` (+${tv.pending.length - 1})` : ""}
           <button class="btn small primary" disabled={busy} onClick={() => act(() => api.tvApprove(first.ip))}>
             Allow
           </button>
@@ -136,7 +136,7 @@ export function TvButton() {
           {tv.pending.map((t) => (
             <div class="tvrow" key={`p-${t.ip}`}>
               <span class="tvname" title={t.model ?? undefined}>
-                {t.model ? t.model.slice(0, 32) : "TV"} <span class="dim">{t.ip}</span>
+                {t.mac ? `Mac “${t.mac}”` : t.model ? t.model.slice(0, 32) : "TV"} <span class="dim">{t.ip}</span>
               </span>
               <span>
                 <button class="btn small primary" disabled={busy} onClick={() => act(() => api.tvApprove(t.ip))}>

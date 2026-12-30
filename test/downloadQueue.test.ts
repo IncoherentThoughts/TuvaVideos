@@ -436,7 +436,7 @@ describe("a network failure with the network up (#329)", () => {
       const [url, l] = [...h.stub.live][0]!;
       h.stub.live.delete(url);
       h.db.prepare("UPDATE download_item SET done_bytes = ?").run(i * 100);
-      l.fin({ ok: false, killed: false, ...net, exitCode: 1 });
+      l.fin({ ...net, killed: false, exitCode: 1 });
       await flush();
       await h.clock.advance(15_000);
     }

@@ -28,6 +28,9 @@ const SEEN_WRITE_MS = 5_000;
 
 export type { ApprovedDeviceDto, TvStateDto };
 
+/** Smaller answers are not worth compressing. */
+const GZIP_MIN_BYTES = 1024;
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 /** `::ffff:192.168.4.56` -> `192.168.4.56`. */
@@ -391,7 +394,7 @@ export class TvServer {
         },
       });
     }
-    const res = await this.respond(req, ip);
+    const res = await this.compress(req, ip, await this.respond(req, ip));
     if (res.status === 403) this.trace(ip, req, 403, await res.clone().json().then((b) => String(b?.error ?? "?"), () => "?"));
     else this.trace(ip, req, res.status, null);
     const set = (h: Headers) => {
@@ -409,6 +412,22 @@ export class TvServer {
       return copy;
     }
     return res;
+  }
+
+  /**
+   * gzip for the UI's script, stylesheet and JSON: the video list is several MB, seconds on a TV's Wi-Fi. A Mac's
+   * requests are left alone (its app passes some answers on), and so is anything already encoded, partial or small.
+   */
+  private async compress(req: Request, ip: string, res: Response): Promise<Response> {
+    if (req.method !== "GET" || res.status !== 200 || res.headers.has("content-encoding") || this.kindOf(ip) === "mac") return res;
+    if (!/\bgzip\b/.test(req.headers.get("accept-encoding") ?? "") || !/^(application\/json|text\/(javascript|css))\b/.test(res.headers.get("content-type") ?? "")) return res;
+    const body = new Uint8Array(await res.arrayBuffer());
+    const headers = new Headers(res.headers);
+    headers.append("vary", "accept-encoding");
+    headers.delete("content-length");
+    if (body.length < GZIP_MIN_BYTES) return new Response(body, { status: 200, headers });
+    headers.set("content-encoding", "gzip");
+    return new Response(Bun.gzipSync(body, { level: 4 }), { status: 200, headers });
   }
 
   private async respond(req: Request, ip: string): Promise<Response> {

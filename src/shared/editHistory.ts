@@ -1,6 +1,7 @@
 // Edit history as the browser reads it (docs/sharing-spec.md §3.6, §4.7, §4.8, §7.4; ticket #147): the rows of
 // `video_edit_history` in the Local copy as DTOs, grouped into the writes that made them, and the Shelved edits the
 // drawer lists. Pure: the companion's reads are src/server/editHistory.ts, the inversion table is writeOps.ts.
+import { isUuid } from "./ids";
 import type { DiffRow } from "./shelvedDiff";
 
 /** One `video_edit_history` row (`GET /api/videos/:id/history`, `GET /api/edits`). Values are decoded JSON. */
@@ -74,6 +75,28 @@ export const EVENT_FILTERS: { value: string; label: string }[] = [
   { value: "proposed.", label: "Proposed rows" },
   { value: "exposure.", label: "Exposure" },
 ];
+
+/** The Edits view's filters as its address holds them: `/edits?editor=<id>&type=<event family>`. "" is no filter. */
+export interface EditsFilters {
+  editor: string;
+  type: string;
+}
+
+export function parseEditsSearch(search: string): EditsFilters {
+  const p = new URLSearchParams(search);
+  const editor = p.get("editor") ?? "";
+  const type = p.get("type") ?? "";
+  return { editor: isUuid(editor) ? editor : "", type: EVENT_FILTERS.some((f) => f.value === type) ? type : "" };
+}
+
+/** Query string (with leading `?`, or empty) holding only the set filters. */
+export function editsQuery({ editor, type }: EditsFilters): string {
+  const p = new URLSearchParams();
+  if (editor) p.set("editor", editor);
+  if (type) p.set("type", type);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 export const UNKNOWN_ARTIST = "(unknown Artist)";

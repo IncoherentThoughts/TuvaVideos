@@ -1,7 +1,8 @@
 // Library grid filter/sort state and its URL form (spec 5.2). Pure.
 //   /?type=song,concert&available=1&fav=1&artist=Radik_Tyulush&song=<songId>&sort=title&dir=asc   (default sort: views, most watched first)
+//   `artist` repeats: a Video must have every one.
 import { foldQuery } from "./fold";
-import { TYPES, type VideoType } from "./filters";
+import { artistFromSlug, artistToSlug, TYPES, type VideoType } from "./filters";
 import type { VideoDto } from "./types";
 
 export const SORTS = ["views", "added", "title", "duration", "played"] as const;
@@ -11,8 +12,8 @@ export interface LibraryState {
   types: VideoType[];
   availableOnly: boolean;
   fav: boolean;
-  /** Artist name, spaces (not underscores). */
-  artist: string | null;
+  /** Artist names as written (not the address's underscore form). */
+  artists: string[];
   /** Song id: only the Videos performing it (the Library fetches that list; filterVideos does not see it). */
   song: string | null;
   sort: SortKey;
@@ -23,7 +24,7 @@ export interface LibraryState {
 export const defaultDir = (s: SortKey): "asc" | "desc" => (s === "title" ? "asc" : "desc");
 
 export const defaultLibraryState = (): LibraryState => ({
-  types: [], availableOnly: false, fav: false, artist: null, song: null, sort: "views", dir: "desc",
+  types: [], availableOnly: false, fav: false, artists: [], song: null, sort: "views", dir: "desc",
 });
 
 export function parseLibrarySearch(search: string): LibraryState {
@@ -32,8 +33,7 @@ export function parseLibrarySearch(search: string): LibraryState {
   st.types = (p.get("type") ?? "").split(",").filter((t): t is VideoType => (TYPES as readonly string[]).includes(t));
   st.availableOnly = p.get("available") === "1";
   st.fav = p.get("fav") === "1";
-  const artist = p.get("artist");
-  st.artist = artist ? artist.replace(/_/g, " ") : null;
+  st.artists = p.getAll("artist").filter(Boolean).map(artistFromSlug);
   st.song = p.get("song") || null;
   const sort = p.get("sort");
   if (sort && (SORTS as readonly string[]).includes(sort)) st.sort = sort as SortKey;
@@ -49,7 +49,7 @@ export function libraryQuery(st: LibraryState): string {
   if (st.types.length) p.set("type", st.types.join(","));
   if (st.availableOnly) p.set("available", "1");
   if (st.fav) p.set("fav", "1");
-  if (st.artist) p.set("artist", st.artist.replace(/ /g, "_"));
+  for (const a of st.artists) p.append("artist", artistToSlug(a));
   if (st.song) p.set("song", st.song);
   if (st.sort !== "views") p.set("sort", st.sort);
   if (st.dir !== defaultDir(st.sort)) p.set("dir", st.dir);
@@ -67,10 +67,14 @@ function artistKeys(v: VideoDto): string[] {
   return k;
 }
 
+/** A folded Artist name against a folded filter. A space in the filter also stands for an underscore, so an address or
+ *  typed filter that did not escape one still finds the Artist. */
+export const artistKeyMatches = (key: string, want: string) => key === want || key.replace(/_/g, " ") === want;
+
 /** Does the Video have an Artist whose folded name (or Latin name) equals the folded filter? */
 export function hasArtistNamed(v: VideoDto, name: string): boolean {
   const want = foldQuery(name);
-  return artistKeys(v).includes(want);
+  return artistKeys(v).some((k) => artistKeyMatches(k, want));
 }
 
 export function filterVideos(videos: VideoDto[], st: LibraryState): VideoDto[] {
@@ -79,7 +83,7 @@ export function filterVideos(videos: VideoDto[], st: LibraryState): VideoDto[] {
       (!st.types.length || st.types.includes(v.type)) &&
       (!st.availableOnly || v.available) &&
       (!st.fav || !!v.favoritedAt) &&
-      (!st.artist || hasArtistNamed(v, st.artist)),
+      st.artists.every((a) => hasArtistNamed(v, a)),
   );
 }
 

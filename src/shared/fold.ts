@@ -22,16 +22,19 @@ export function foldWithMap(s: string): Folded {
   const chars: string[] = [];
   const map: number[] = [];
   let i = 0;
-  for (const ch of s) {
-    const lc = ch.toLowerCase();
-    let r = TR[lc];
-    if (r === undefined) r = lc.normalize("NFKD").replace(/\p{M}/gu, "");
-    if (r in TR && r !== lc) r = TR[r]!;
-    for (const c of r) {
-      chars.push(c);
-      map.push(i);
+  // A letter and its combining marks are composed first, so a decomposed ё or й (a Mac filename) folds as ё or й.
+  for (const [cluster] of s.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+    for (const ch of cluster.normalize("NFC")) {
+      const lc = ch.toLowerCase();
+      let r = TR[lc];
+      if (r === undefined) r = lc.normalize("NFKD").replace(/\p{M}/gu, "");
+      if (r in TR && r !== lc) r = TR[r]!;
+      for (const c of r) {
+        chars.push(c);
+        map.push(i);
+      }
     }
-    i += ch.length;
+    i += cluster.length;
   }
   return { f: chars.join(""), map, len: i };
 }
@@ -53,17 +56,24 @@ export function foldQuery(q: string): string {
   return foldText(q).replace(/\s+/g, " ").trim();
 }
 
-/** [start, end) ranges of `text` whose folded form contains `needle` (already folded). */
+const WORDS = /[\p{L}\p{N}]+/gu;
+/** The words of a folded string: punctuation and spaces separate them. */
+export const words = (folded: string): string[] => folded.match(WORDS) ?? [];
+
+/** [start, end) ranges of `text` whose folded form contains `needle` (already folded); failing that, the ranges where
+ *  the needle's words each start a word. */
 export function matchRanges(text: string, needle: string): [number, number][] {
   const out: [number, number][] = [];
   if (!needle) return out;
   const { f, map, len } = foldWithMap(text);
-  let from = 0;
-  while ((from = f.indexOf(needle, from)) >= 0) {
-    const s = map[from]!;
-    const e = from + needle.length < map.length ? map[from + needle.length]! : len;
-    out.push([s, e]);
-    from += needle.length;
+  const add = (from: number, n: number) => out.push([map[from]!, from + n < map.length ? map[from + n]! : len]);
+  for (let from = 0; (from = f.indexOf(needle, from)) >= 0; from += needle.length) add(from, needle.length);
+  if (out.length) return out;
+  const wanted = words(needle);
+  for (const m of f.matchAll(WORDS)) {
+    // the longest query word that starts this word
+    const n = Math.max(0, ...wanted.filter((w) => m[0].startsWith(w)).map((w) => w.length));
+    if (n) add(m.index, n);
   }
   return out;
 }

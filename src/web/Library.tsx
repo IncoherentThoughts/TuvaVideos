@@ -123,14 +123,14 @@ export function Library({ search }: { search: string }) {
         <button class={`chip${st.fav ? " on" : ""}`} aria-pressed={st.fav} onClick={() => go({ fav: !st.fav })}>
           <StarIcon /> Favorites
         </button>
-        {st.artist && (
-          <span class="chip on artist">
-            Artist: {st.artist}
-            <button aria-label="Clear the Artist filter" onClick={() => go({ artist: null })}>
+        {st.artists.map((a) => (
+          <span class="chip on artist" key={a}>
+            Artist: {a}
+            <button aria-label="Clear the Artist filter" onClick={() => go({ artists: st.artists.filter((x) => x !== a) })}>
               <CloseIcon />
             </button>
           </span>
-        )}
+        ))}
         {st.song && (
           <span class="chip on song">
             Song: {song ? song.name : song === null ? "unknown song" : "…"}

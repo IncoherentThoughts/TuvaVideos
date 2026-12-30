@@ -128,7 +128,7 @@ const vid = (id: number, o: Partial<VideoDto> = {}): VideoDto => ({
 describe("library view state", () => {
   test("URL round trip keeps only non-defaults", () => {
     expect(libraryQuery(defaultLibraryState())).toBe("");
-    const st = { ...defaultLibraryState(), types: ["song" as const, "concert" as const], availableOnly: true, fav: true, artist: "Radik Tyulush", sort: "title" as const, dir: "desc" as const };
+    const st = { ...defaultLibraryState(), types: ["song" as const, "concert" as const], availableOnly: true, fav: true, artists: ["Radik Tyulush"], sort: "title" as const, dir: "desc" as const };
     const q = libraryQuery(st);
     expect(q).toBe("?type=song,concert&available=1&fav=1&artist=Radik_Tyulush&sort=title&dir=desc");
     expect(parseLibrarySearch(q)).toEqual(st);
@@ -155,8 +155,8 @@ describe("library view state", () => {
     expect(run({ types: ["song"] })).toEqual([3, 1]);
     expect(run({ availableOnly: true })).toEqual([2, 1]);
     expect(run({ fav: true })).toEqual([3, 2]);
-    expect(run({ artist: "radik tyulyush" })).toEqual([3, 1]);
-    expect(run({ artist: "Nobody" })).toEqual([]);
+    expect(run({ artists: ["radik tyulyush"] })).toEqual([3, 1]);
+    expect(run({ artists: ["Nobody"] })).toEqual([]);
     expect(run({ types: ["song"], availableOnly: true, fav: true })).toEqual([]);
   });
   test("sorts: title asc, duration desc, last played with nulls last", () => {

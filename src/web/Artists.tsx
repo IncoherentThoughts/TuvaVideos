@@ -90,7 +90,7 @@ function ArtistRow({ a, open, setOpen }: { a: ArtistDto; open: boolean; setOpen:
   const { videos } = useStore();
   const roles = useRowRoles();
   const poster = useMemo(() => videos?.find((v) => v.id === a.posterVideoId), [videos, a.posterVideoId]);
-  const go = () => navigate(`/${libraryQuery({ ...defaultLibraryState(), artist: a.name })}`);
+  const go = () => navigate(`/${libraryQuery({ ...defaultLibraryState(), artists: [a.name] })}`);
   return (
     <div
       class="arow"

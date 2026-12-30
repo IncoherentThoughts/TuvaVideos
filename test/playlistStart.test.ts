@@ -9,7 +9,7 @@ describe("library", () => {
   test("unfiltered is library-all, filtered is library; entries keep the grid order", () => {
     expect(libraryFiltered(defaultLibraryState())).toBe(false);
     expect(libraryFiltered({ ...defaultLibraryState(), sort: "title", dir: "asc" })).toBe(false);
-    for (const patch of [{ types: ["song" as const] }, { availableOnly: true }, { fav: true }, { artist: "X" }, { song: "s1" }])
+    for (const patch of [{ types: ["song" as const] }, { availableOnly: true }, { fav: true }, { artists: ["X"] }, { song: "s1" }])
       expect(libraryFiltered({ ...defaultLibraryState(), ...patch })).toBe(true);
     expect(libraryStart(["3", "1", "2"], false)).toEqual({ entries: [{ videoId: "3" }, { videoId: "1" }, { videoId: "2" }], source: "library-all" });
     expect(libraryStart(["3"], true).source).toBe("library");

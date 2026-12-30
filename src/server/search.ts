@@ -2,11 +2,12 @@ import type { Db } from "./db";
 import { log } from "./log";
 import { videosPerforming } from "./songs";
 import { splitAlternates } from "../shared/songNames";
-import { foldQuery, foldSegments, foldText } from "../shared/fold";
+import { foldQuery, foldSegments, foldText, words } from "../shared/fold";
 import {
   effectiveGroups, hasVideoFilters, parseQuery, rowCap, type Group, type ParsedQuery,
 } from "../shared/filters";
-import { LYRICS_ONLY_SCORE, lyricsSearchable, scoreSegments, songPenalty, videoPenalty } from "../shared/score";
+import { LYRICS_ONLY_SCORE, lyricsSearchable, scoreFolded, scoreSegments, songPenalty, tierOf, videoPenalty } from "../shared/score";
+import { artistKeyMatches } from "../shared/libraryView";
 import type { SearchGroup, SearchResponse, SearchRow } from "../shared/types";
 
 export { foldText };
@@ -240,7 +241,7 @@ export function runSearch(db: Db, env: SearchEnv, q: string, opts: { cap?: numbe
     (!parsed.unshared || !f.shared) &&
     (!parsed.fav || f.fav) &&
     (!parsed.types.length || (parsed.types as string[]).includes(f.type)) &&
-    (!artistWanted.length || artistWanted.every((a) => f.artistKeys.includes(a)));
+    (!artistWanted.length || artistWanted.every((a) => f.artistKeys.some((k) => artistKeyMatches(k, a))));
 
   // ---- candidates
   const cands: Cand[] = [];
@@ -260,14 +261,13 @@ export function runSearch(db: Db, env: SearchEnv, q: string, opts: { cap?: numbe
     if (groups.includes("albums")) kinds.push("album");
     for (const k of kinds) for (const r of db.query("SELECT kind, ref_id, text, text_folded FROM search WHERE kind = ?").all(k) as any[]) take(r);
   } else {
-    const tokens = needle.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const tokens = words(needle);
     if (tokens.length) {
       const match = `text_folded : (${tokens.map((t) => `"${t}"*`).join(" AND ")})`;
-      const lyricsOk = lyricsSearchable(needle);
-      for (const r of db.query("SELECT kind, ref_id, text, text_folded FROM search WHERE search MATCH ? LIMIT 5000").all(match) as any[]) {
-        if (r.kind === "lyric" && !lyricsOk) continue;
-        take(r);
-      }
+      // Word matches in any order come only from here, so the names are never cut off; lyric lines are capped.
+      for (const r of db.query("SELECT kind, ref_id, text, text_folded FROM search WHERE search MATCH ? AND kind <> 'lyric'").all(match) as any[]) take(r);
+      if (lyricsSearchable(needle))
+        for (const r of db.query("SELECT kind, ref_id, text, text_folded FROM search WHERE search MATCH ? AND kind = 'lyric' LIMIT 5000").all(match) as any[]) take(r);
     }
     for (const r of db.query("SELECT kind, ref_id, text, text_folded FROM search WHERE kind <> 'lyric' AND instr(text_folded, ?) > 0").all(needle) as any[]) take(r);
   }
@@ -275,7 +275,7 @@ export function runSearch(db: Db, env: SearchEnv, q: string, opts: { cap?: numbe
   // ---- score and bucket
   interface Scored { c: Cand; score: number; name: string }
   const buckets: Record<Group, Scored[]> = { songs: [], videos: [], artists: [], tracks: [], albums: [] };
-  const lyricHit = new Map<string, string>(); // song id -> first matching line
+  const lyricHit = new Map<string, { text: string; tier: number }>(); // song id -> first of its best matching lines
   const lyricOnlySongs = new Set<string>();
   const scoreOf = (c: Cand, penalty?: (i: number) => number) => (bare ? 2 : scoreSegments(c.folded, needle, penalty));
 
@@ -313,17 +313,18 @@ export function runSearch(db: Db, env: SearchEnv, q: string, opts: { cap?: numbe
     } else if (c.kind === "album" && groups.includes("albums") && !parsed.lyricsOnly) {
       const s = scoreOf(c);
       if (s !== null) buckets.albums.push({ c, score: s, name: nameOf(c.text) });
-    } else if (c.kind === "lyric" && groups.includes("songs") && !bare && c.folded.includes(needle)) {
+    } else if (c.kind === "lyric" && groups.includes("songs") && !bare) {
+      const s = scoreFolded(c.folded, needle);
       const songId = versionSong.get(c.ref.split(":")[0]!);
-      if (songId && !lyricHit.has(songId)) lyricHit.set(songId, c.text);
+      if (s !== null && songId && !(lyricHit.get(songId)?.tier! <= tierOf(s))) lyricHit.set(songId, { text: c.text, tier: tierOf(s) });
     }
   }
   // Songs found by lyrics only (score 5); a Song found by name keeps its name score and also shows the line.
   const songIds = new Set(buckets.songs.map((b) => b.c.ref));
-  for (const songId of lyricHit.keys()) {
+  for (const [songId, hit] of lyricHit) {
     if (songIds.has(songId)) continue;
     lyricOnlySongs.add(songId);
-    buckets.songs.push({ c: { kind: "song", ref: songId, text: "", folded: "" }, score: LYRICS_ONLY_SCORE, name: "" });
+    buckets.songs.push({ c: { kind: "song", ref: songId, text: "", folded: "" }, score: LYRICS_ONLY_SCORE + hit.tier, name: "" });
   }
 
   // ---- row builders (only for the rows that survive the cap)
@@ -365,7 +366,7 @@ export function runSearch(db: Db, env: SearchEnv, q: string, opts: { cap?: numbe
       const s = one<{ id: string; name: string; english_name: string | null; is_hidden: number; kind: string }>("SELECT id, name, english_name, is_hidden, kind FROM song_all WHERE id = ?", c.ref);
       if (!s) return null;
       const videos = songVideos(s.id).filter((x) => !videoFilters || videoOk(facts.get(x.id)));
-      return { kind: "song", id: s.id, name: s.name, englishName: s.english_name, hidden: !!s.is_hidden, local: s.kind === "local", proposed: s.kind === "proposed", viaLyrics: lyricOnlySongs.has(s.id), lyric: lyricHit.get(s.id) ?? null, videos };
+      return { kind: "song", id: s.id, name: s.name, englishName: s.english_name, hidden: !!s.is_hidden, local: s.kind === "local", proposed: s.kind === "proposed", viaLyrics: lyricOnlySongs.has(s.id), lyric: lyricHit.get(s.id)?.text ?? null, videos };
     }
     if (g === "tracks") {
       const t = one<{ id: string; name: string; album_id: string; song_id: string | null; version_id: string | null }>("SELECT id, name, album_id, song_id, version_id FROM archive_track WHERE id = ?", c.ref);

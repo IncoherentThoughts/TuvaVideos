@@ -142,7 +142,7 @@ export function SearchBox() {
   const openRow = (row: SearchRow) => {
     if (row.kind === "video") (snapshotResults(), navigate(playHref(row.id)));
     else if (row.kind === "chapter") (snapshotResults(), navigate(playHref(row.videoId, row.startS)));
-    else if (row.kind === "artist") navigate(`/${libraryQuery({ ...defaultLibraryState(), artist: row.name })}`);
+    else if (row.kind === "artist") navigate(`/${libraryQuery({ ...defaultLibraryState(), artists: [row.name] })}`);
     else if (row.kind === "song") void openLyrics(row.id);
     else if (row.kind === "track") {
       if (!row.songId) return setNote("This Track has no Song in the archive, so there are no lyrics to open.");
@@ -158,7 +158,7 @@ export function SearchBox() {
     st.types = [...parsed.types];
     st.availableOnly = parsed.available;
     st.fav = parsed.fav;
-    st.artist = parsed.artists[0] ?? null;
+    st.artists = [...parsed.artists];
     navigate(`/${libraryQuery(st)}`);
     clear();
     close();

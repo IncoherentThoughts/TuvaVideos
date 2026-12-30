@@ -46,10 +46,10 @@ import { effectiveGroups, type VideoType } from "../shared/filters";
 import { storedLoop, type StoredLoop } from "../shared/playerMath";
 import type { ArtistRef, ChapterDto, FavoriteItem, SongDto, TvCopyDto } from "../shared/types";
 import type { SharedChanges } from "../shared/sharedRows";
-import { applyShared } from "./localCopy/apply";
 import { hostError, localGuard, localRequestError, withFrameHeaders } from "./localOnly";
 import { createReconcile } from "./reconcile";
 import { createSync } from "./sync";
+import { applyWrite } from "./shareEdits";
 import { pendingShareBatch, pendingShareSummary, setShareAuto } from "./share";
 import { posterUploadCandidates } from "./posters";
 import { referenceSizeCandidates } from "./referenceSize";
@@ -1004,7 +1004,7 @@ export function createHandler(s: Services) {
         const unknown = Object.keys(body).filter((k) => !CACHE_APPLY_KEYS.has(k));
         if (unknown.length) return json({ error: `unknown key(s) ${unknown.join(", ")}: rows go under "tables" (migration 130's shape)` }, 400);
         try {
-          return json(applyShared(s.db, body as SharedChanges));
+          return json(applyWrite(s.db, body as SharedChanges));
         } catch (e) {
           return json({ error: `nothing was applied: ${(e as Error).message ?? e}` }, 422);
         }

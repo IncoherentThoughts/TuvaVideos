@@ -7,7 +7,8 @@ import { callWrite, type RpcClient } from "../shared/archive";
 import type { ArchiveError, EditInput, WriteResult } from "../shared/archiveWire";
 import { POSTER_BUCKET, POSTER_CACHE_SECONDS, uploadPosters, type PosterUploadItem, type PosterUploadResult } from "../shared/posters";
 import { fillReferenceSizes, type ReferenceSizeCandidate, type ReferenceSizeFillResult } from "../shared/referenceSize";
-import { drainPendingShare, type CallOutcome, type DrainDeps, type DrainResult, type PendingShareBatch, type PendingShareSummary } from "../shared/share";
+import { drainPendingShare, type CallOutcome, type DrainDeps, type DrainResult, type PendingShareBatch, type PendingShareSummary, type ShareFollowUp } from "../shared/share";
+import { sendShareFollowUps } from "./shareFollowUps";
 
 async function getJson<T>(base: string, path: string): Promise<T | null> {
   try {
@@ -61,7 +62,17 @@ export function drainDeps(rpc: RpcClient, base = ""): DrainDeps {
     createProposedVersion: (id, payload, edits) => write("write_proposed_versions", "create", id, payload, edits),
     createProposedArtist: (id, payload, edits) => write("write_proposed_artists", "create", id, payload, edits),
     insertVideo: (id, payload, edits) => write("write_videos", "insert", id, payload, edits),
-    apply: (result: WriteResult) => applyToCache(base, result),
+    // The insert's apply also hands back what was edited here while it was on its way (#327).
+    async apply(result: WriteResult) {
+      try {
+        const r = await fetch(`${base}/api/cache/apply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(result) });
+        if (!r.ok) return false;
+        await sendShareFollowUps(rpc, base, ((await r.json()) as { unsent: ShareFollowUp[] }).unsent);
+        return true;
+      } catch {
+        return false;
+      }
+    },
   };
 }
 

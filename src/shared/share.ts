@@ -3,6 +3,7 @@
 // Proposed rows the drain creates first, and the drain itself over injected calls (src/web/sharing.ts binds them to
 // supabase-js and the companion; the tests bind them to mocks).
 import type { ArchiveError, EditInput, WriteResult, WriteVideosPayloads } from "./archiveWire";
+import type { ChapterCreate, ChapterPatch, VideoPatch } from "./types";
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the companion reports (GET /api/share, GET /api/share/pending)
@@ -48,6 +49,22 @@ export interface LocalArtistToPropose {
 }
 
 export type InsertPayload = WriteVideosPayloads["insert"];
+
+/**
+ * One edit made while a Video was being shared (#327), as `POST /api/cache/apply` hands it back (`unsent`): an ordinary
+ * write of the now Shared Video. `shelvedId` is where it is kept until that write is in the archive; a Chapter removed
+ * or only confirmed has nothing to keep.
+ */
+export interface ShareFollowUp {
+  videoId: string;
+  shelvedId: number | null;
+  op:
+    | { kind: "video.update"; patch: VideoPatch }
+    | { kind: "artists.set"; artistIds: string[]; suggested: string[] }
+    | { kind: "chapter.add"; chapterId: string; chapter: ChapterCreate; favoritedAt: string | null }
+    | { kind: "chapter.update"; chapterId: string; patch: ChapterPatch }
+    | { kind: "chapter.delete" | "chapter.reject" | "chapter.confirm"; chapterId: string };
+}
 
 /** One queued Video: its `write_videos insert` payload with `local_*` ids still in the pointer fields. */
 export interface PendingShareItem {

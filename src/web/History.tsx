@@ -3,10 +3,11 @@
 // copy back and Clear. Undo buttons for Video Editors only; everything reads the Local copy through the companion.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DiffRowView, ShelvedExplainer } from "./ShelvedDiff";
-import { EVENT_FILTERS, changeText, editorLabel, groupWrites, hasUnseenShelved, type EditsPage, type HistoryEntry, type ShelvedItem, type WriteGroup } from "../shared/editHistory";
+import { EVENT_FILTERS, changeText, editorLabel, editsQuery, groupWrites, hasUnseenShelved, parseEditsSearch, type EditsFilters, type EditsPage, type HistoryEntry, type ShelvedItem, type WriteGroup } from "../shared/editHistory";
 import { writePills, type ActionPill } from "../shared/historyPill";
 import { api, currentVideos, onStoreChange, reloadAll, replaceVideo } from "./data";
-import { Link, playHref } from "./router";
+import { editsPager } from "./editsPager";
+import { Link, navigate, playHref, useLocation } from "./router";
 import { useSession } from "./session";
 import { dismissToast, RELOADED_EVENT, undoFromToast, undoWrite, useUndoToast, writeLink } from "./writeLink";
 import { copyBackOp, undoBlock } from "./writeOps";
@@ -172,39 +173,47 @@ export function VideoHistory({ videoId, shared }: { videoId: string; shared: boo
   );
 }
 
-/** `/edits`: the library-wide Edits view (§4.8), filterable by editor and type. */
+/** `/edits`: the library-wide Edits view (§4.8), filterable by editor and type; the filters live in the address. */
 export function EditsView() {
   const s = useSession();
   const me = s.record?.userId ?? null;
-  const [editor, setEditor] = useState("");
-  const [type, setType] = useState("");
+  const { search } = useLocation();
+  const { editor, type } = parseEditsSearch(search);
+  const go = (patch: Partial<EditsFilters>) => navigate(`/edits${editsQuery({ editor, type, ...patch })}`, { replace: true });
   const [page, setPage] = useState<EditsPage | null>(null);
-  const [more, setMore] = useState<HistoryEntry[]>([]);
   const [err, setErr] = useState<string | null>(null);
-  const query = (before?: string | null) => {
-    const q = new URLSearchParams();
-    if (editor) q.set("editor", editor);
-    if (type) q.set("type", type);
-    if (before) q.set("before", before);
-    return fetch(`/api/edits?${q}`).then((r) => (r.ok ? (r.json() as Promise<EditsPage>) : Promise.reject(new Error(`edits: ${r.status}`))));
-  };
-  const load = () =>
-    void query()
-      .then((p) => (setPage(p), setMore([]), setErr(null)))
-      .catch((e: Error) => setErr(e.message));
-  useEffect(load, [editor, type]);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const pager = useRef<ReturnType<typeof editsPager> | null>(null);
+  useEffect(() => {
+    const p = editsPager(
+      (before) => {
+        const q = new URLSearchParams(editsQuery({ editor, type }));
+        if (before) q.set("before", before);
+        return fetch(`/api/edits?${q}`).then((r) => (r.ok ? (r.json() as Promise<EditsPage>) : Promise.reject(new Error(`edits: ${r.status}`))));
+      },
+      (l) => (setPage(l), setErr(null)),
+      (e) => setErr(e.message),
+    );
+    pager.current = p;
+    setLoadingOlder(false);
+    void p.refresh();
+    return p.close;
+  }, [editor, type]);
+  const load = () => void pager.current?.refresh();
   useReloadOn(null, load);
-  const entries = [...(page?.entries ?? []), ...more];
-  const next = more.length ? null : page?.next ?? null;
+  const older = () => (setLoadingOlder(true), void pager.current?.older().then(() => setLoadingOlder(false)));
+  // an editor the address names with no Edits here still shows as the chosen one
+  const editors = page?.editors ?? [];
+  const editorChoices = editor && !editors.includes(editor) ? [...editors, editor] : editors;
   return (
     <section class="page edits-view">
       <h2>Edits</h2>
       <div class="controls edits-filters" role="toolbar" aria-label="Edit filters">
         <label class="cgroup">
           <span class="cap">Editor</span>
-          <select class="chip" value={editor} onChange={(e) => setEditor((e.target as HTMLSelectElement).value)}>
+          <select class="chip" value={editor} onChange={(e) => go({ editor: (e.target as HTMLSelectElement).value })}>
             <option value="">Everyone</option>
-            {(page?.editors ?? []).map((id) => (
+            {editorChoices.map((id) => (
               <option key={id} value={id}>
                 {editorLabel(id, me)}
               </option>
@@ -213,7 +222,7 @@ export function EditsView() {
         </label>
         <label class="cgroup">
           <span class="cap">Type</span>
-          <select class="chip" value={type} onChange={(e) => setType((e.target as HTMLSelectElement).value)}>
+          <select class="chip" value={type} onChange={(e) => go({ type: (e.target as HTMLSelectElement).value })}>
             {EVENT_FILTERS.map((f) => (
               <option key={f.value} value={f.value}>
                 {f.label}
@@ -227,10 +236,10 @@ export function EditsView() {
           {err}
         </p>
       )}
-      {page && <WriteList groups={groupWrites(entries)} showVideo onChanged={load} />}
-      {next && (
-        <button class="btn edits-more" onClick={() => void query(next).then((p) => setMore(p.entries))}>
-          Older edits
+      {page && <WriteList groups={groupWrites(page.entries)} showVideo onChanged={load} />}
+      {page?.next && (
+        <button class="btn edits-more" disabled={loadingOlder} onClick={older}>
+          {loadingOlder ? "Loading…" : "Older edits"}
         </button>
       )}
     </section>

@@ -78,6 +78,11 @@ export function homeOnlyDto(e: HomeView["homeOnly"][number], server: string | nu
   };
 }
 
+/** A `home_video` row opened while the Home Server's drive is away: in no list, nothing to play, and it says why. */
+export function homeAwayDto(e: HomeView["homeOnly"][number], server: string | null): VideoDto {
+  return { ...homeOnlyDto(e, server), homeCopies: [], home: undefined, homeDriveAway: server ?? "the Home Server" };
+}
+
 /** A `home_video` row's Chapters, read-only (no Song pointers: those are the Home Server's). */
 export function homeOnlyChapters(e: HomeView["homeOnly"][number]): ChapterDto[] {
   return e.chapters.map((c, i) => ({
@@ -89,7 +94,8 @@ export function homeOnlyChapters(e: HomeView["homeOnly"][number]): ChapterDto[] 
 /** This Mac's Video, marked when the connected Home Server has a usable Copy of it. */
 export function withHome<T extends VideoDto>(v: T, view: HomeView, server: string | null): T {
   const cs = view.matched.get(v.id);
-  return cs?.length ? { ...v, home: { copies: cs.length, server }, homeCopies: homeCopies(cs) } : v;
+  if (cs?.length) return { ...v, home: { copies: cs.length, server }, homeCopies: homeCopies(cs) };
+  return view.away?.matched.has(v.id) ? { ...v, homeDriveAway: server ?? "the Home Server" } : v;
 }
 
 /** Search's share of the `home_video` rows (§5.2): a title or Latin title matching the needle. */

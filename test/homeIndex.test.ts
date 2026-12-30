@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { migrate } from "../src/server/db";
 import { homeBase, homeLabel, matchHome, type HomeIndexDto, type HomeIndexVideo } from "../src/shared/homeIndex";
 import { HomeServer, homeView, storeHomeIndex, type HomeCopyRow, type HomeVideoRow } from "../src/server/homeServer";
-import { homeIndexBody, homeIndexEtag, homeOnlyDto, homeOnlySearch, withHome } from "../src/server/homeVideos";
+import { homeAwayDto, homeIndexBody, homeIndexEtag, homeOnlyDto, homeOnlySearch, withHome } from "../src/server/homeVideos";
 import { TailscaleCheck } from "../src/server/tailscale";
 import { TvServer } from "../src/server/tv";
 import { matchTvRoute } from "../src/server/tvRoutes";
@@ -274,5 +274,138 @@ describe("HomeServer (this Mac's setting and connection)", () => {
     home.set({ address: "other-mini" });
     expect((db.query("SELECT COUNT(*) n FROM home_copy").get() as { n: number }).n).toBe(0);
     expect(home.status()).toMatchObject({ connected: false, index: null });
+  });
+
+  describe("the Home Server's drive (§2.2)", () => {
+    /** A Home Server whose drive can be unplugged: health says so, and the index lists its Copies as not available. */
+    const drive = () => {
+      const db = memDb();
+      let now = Date.parse("2026-11-26T10:00:00Z");
+      const state = { away: false };
+      const calls: string[] = [];
+      const f = (async (url: string, init?: RequestInit) => {
+        const path = new URL(url).pathname;
+        calls.push(path);
+        if (path === "/api/health") return Response.json({ ...health, drive: state.away ? "unmounted" : "mounted" });
+        const etag = state.away ? '"away"' : '"here"';
+        if ((init?.headers as Record<string, string> | undefined)?.["if-none-match"] === etag) return new Response(null, { status: 304 });
+        const videos = INDEX.videos.map((v) => ({ ...v, copies: v.copies.map((c) => ({ ...c, available: c.available && !state.away })) }));
+        return new Response(JSON.stringify({ ...INDEX, videos }), { headers: { etag } });
+      }) as typeof fetch;
+      const home = new HomeServer({ db: db as never, defaultPort: 4401, localIdentities: () => LOCAL, env: {}, fetch: f, now: () => now });
+      home.set({ address: "mac-mini" });
+      const check = async () => ((now += 61_000), (calls.length = 0), await home.refresh());
+      return { db, home, state, calls, check };
+    };
+
+    test("gone and back take effect at the next health check, which fetches the index once for the change", async () => {
+      const { db, home, state, calls, check } = drive();
+      await home.refresh({ force: true });
+      await check();
+      expect(calls).toEqual(["/api/health"]); // no change: no refetch
+
+      state.away = true;
+      expect(await check()).toMatchObject({ connected: true, drive: "unmounted", index: { videos: 4, homeOnly: 2 } }); // kept
+      expect(calls).toEqual(["/api/health", "/api/home/index"]);
+      const away = home.view(LOCAL);
+      expect([away.matched.size, away.homeOnly.length]).toEqual([0, 0]);
+      expect([...away.away!.matched].sort()).toEqual([id(1), id(22)]);
+      expect(away.away!.homeOnly.map((e) => e.row.id)).toEqual([id(3), id(4)]);
+      expect((db.query("SELECT COUNT(*) n FROM home_video").get() as { n: number }).n).toBe(2);
+      await check();
+      expect(calls).toEqual(["/api/health"]); // still away: no refetch
+
+      state.away = false;
+      await check();
+      expect(calls).toEqual(["/api/health", "/api/home/index"]);
+      expect(home.view(LOCAL).homeOnly.map((e) => e.row.id)).toEqual([id(3)]);
+      expect(home.view(LOCAL).matched.size).toBe(2);
+    });
+
+    test("an index fetched while the drive was away is fetched again when it is back", async () => {
+      const { home, state, calls, check } = drive();
+      state.away = true;
+      await home.refresh({ force: true });
+      state.away = false;
+      await check();
+      expect(calls).toEqual(["/api/health", "/api/home/index"]);
+      expect(home.view(LOCAL).homeOnly.length).toBe(1);
+    });
+
+    test("what shows while it is away: Not on this machine, naming the Home Server's drive", async () => {
+      const { home, state, check } = drive();
+      await home.refresh({ force: true });
+      state.away = true;
+      await check();
+      const view = home.view(LOCAL);
+      const local = { id: id(22), available: false, copies: [] } as unknown as VideoDto;
+      const matched = withHome(local, view, "Mac mini");
+      expect(matched).toMatchObject({ homeDriveAway: "Mac mini" });
+      expect(videoPresence(matched)).toBe("notHere");
+      const only = homeAwayDto(view.away!.homeOnly[0]!, "Mac mini");
+      expect(only).toMatchObject({ id: id(3), homeOnly: true, homeDriveAway: "Mac mini", homeCopies: [] });
+      expect(videoPresence(only)).toBe("notHere");
+    });
+
+    test("one of several drives away: health still says mounted, and only the Copies on it stop counting", () => {
+      const db = memDb();
+      storeHomeIndex(db as never, INDEX, LOCAL); // id(4)'s Copy is on an unmounted Root
+      const { copies, videos } = rows(db);
+      const v = homeView(LOCAL, copies, videos, false);
+      expect(v.homeOnly.map((e) => e.row.id)).toEqual([id(3)]);
+      expect(v.away!.homeOnly.map((e) => e.row.id)).toEqual([id(4)]);
+    });
+  });
+
+  describe("an address changed while a check runs", () => {
+    /** Each address answers health when the test lets it. */
+    const slow = () => {
+      const db = memDb();
+      const answers = new Map<string, (name: string) => void>();
+      const asked: string[] = [];
+      const f = (async (url: string) => {
+        const { host, pathname } = new URL(url);
+        if (pathname === "/api/home/index") return new Response(JSON.stringify({ ...INDEX, server: host }));
+        asked.push(host);
+        return new Promise<Response>((done) => answers.set(host, (name) => done(name ? Response.json({ ...health, name }) : new Response("", { status: 500 }))));
+      }) as typeof fetch;
+      const home = new HomeServer({ db: db as never, defaultPort: 4401, localIdentities: () => LOCAL, env: {}, fetch: f });
+      const answer = async (host: string, name: string) => (await Bun.sleep(1), answers.get(host)!(name));
+      return { db, home, asked, answer };
+    };
+
+    test("the new address gets its own check; the old one's late answer is neither stored nor answered", async () => {
+      const { db, home, asked, answer } = slow();
+      home.set({ address: "old" });
+      const old = home.refresh({ force: true });
+      home.set({ address: "new" });
+      const next = home.refresh({ force: true });
+      await answer("new:4401", "New");
+      expect(await next).toMatchObject({ connected: true, server: "New", base: "http://new:4401" });
+      await answer("old:4401", ""); // late, and a failure
+      expect(await old).toMatchObject({ connected: true, server: "New" });
+      expect(home.status()).toMatchObject({ connected: true, server: "New" });
+      expect(asked).toEqual(["old:4401", "new:4401"]);
+      expect((db.query("SELECT value v FROM download_setting WHERE key = 'home_index_server'").get() as { v: string }).v).toBe("new:4401");
+    });
+
+    test("two callers for one address share a check", async () => {
+      const { home, asked, answer } = slow();
+      home.set({ address: "old" });
+      const both = [home.refresh({ force: true }), home.refresh({ force: true })];
+      await answer("old:4401", "Old");
+      await Promise.all(both);
+      expect(asked).toEqual(["old:4401"]);
+    });
+
+    test("Clear while a check runs: nothing of it is stored", async () => {
+      const { db, home, answer } = slow();
+      home.set({ address: "old" });
+      const old = home.refresh({ force: true });
+      home.set({ address: null });
+      await answer("old:4401", "Old");
+      expect(await old).toMatchObject({ configured: false, connected: false, server: null, index: null });
+      expect((db.query("SELECT COUNT(*) n FROM home_copy").get() as { n: number }).n).toBe(0);
+    });
   });
 });

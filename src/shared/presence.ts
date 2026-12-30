@@ -4,13 +4,14 @@
 //   notHere       Not on this machine: no Copy row, or every Copy Missing (a trashed Copy leaves no row)
 //   home          On the Home Server (home-server-spec §5.2): no usable Copy here, and the connected Home Server has one
 //                 (a matched Video, or a `home_video` row). It wins over unmounted: it plays without the drive.
+//                 With the Home Server's own drive away it is not (`homeDriveAway`): the panels name that drive.
 import type { CopyDto, VideoDto } from "./types";
 
 export type Presence = "available" | "unmounted" | "notHere" | "home";
 
-export function videoPresence(v: Pick<VideoDto, "available"> & { copies: Pick<CopyDto, "missing">[]; home?: VideoDto["home"]; homeOnly?: boolean }): Presence {
+export function videoPresence(v: Pick<VideoDto, "available"> & { copies: Pick<CopyDto, "missing">[]; home?: VideoDto["home"]; homeOnly?: boolean; homeDriveAway?: string }): Presence {
   if (v.available) return "available";
-  if (v.homeOnly || v.home?.copies) return "home";
+  if ((v.homeOnly && !v.homeDriveAway) || v.home?.copies) return "home";
   return v.copies.some((c) => !c.missing) ? "unmounted" : "notHere";
 }
 
@@ -42,5 +43,8 @@ export function sourceLink(v: Pick<VideoDto, "youtubeId" | "instagramId" | "rutu
   if (v.rutubeId) return { site: "Rutube", label: `rutube.ru/video/${v.rutubeId}/`, href: `https://rutube.ru/video/${v.rutubeId}/` };
   return null;
 }
+
+/** Said where a Video would play from the Home Server but for its drive. */
+export const homeDriveMessage = (server: string) => `It is on ${server}, whose drive is not connected. It plays from there once that drive is back.`;
 
 export const NOT_HERE_MESSAGE = "This Video's link data is here; its file is not. Download it into one of your Roots and it plays.";

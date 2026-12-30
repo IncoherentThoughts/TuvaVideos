@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { TvStateDto } from "../shared/types";
 import { api, apiError } from "./data";
+import { useDismiss } from "./dismiss";
 import { ServeSettings } from "./ServeSettings";
 import { ChevronDownIcon } from "./ui";
 
@@ -45,19 +46,7 @@ export function TvButton() {
     };
   }, [on]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const down = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setMenu(false);
-    };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setMenu(false);
-    document.addEventListener("mousedown", down);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("mousedown", down);
-      document.removeEventListener("keydown", key);
-    };
-  }, [menu]);
+  useDismiss(menu, box, () => setMenu(false));
 
   if (!tv) return null;
 

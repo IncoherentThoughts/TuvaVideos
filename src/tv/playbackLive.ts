@@ -6,12 +6,10 @@
 import type { LiveElement, VideoPort } from "../shared/playback/ports"
 import { attachLive, type LiveSource } from "../web/hlsPlay"
 import { liveUrl } from "./copies"
-import { url } from "./data"
+import { isGoogleTv, url } from "./data"
 import { MEDIA_ERR_NETWORK } from "../shared/playback/retry"
 
 const MEDIA_ERR_DECODE = 3
-
-const android = (): boolean => typeof window !== "undefined" && "TuvaAndroid" in window
 
 /**
  * hls.js giving up reaches the session the way a native stream's failure does: the element's `error` event, with an
@@ -36,7 +34,7 @@ export function createTvLiveElement(attach: typeof attachLive = attachLive): Liv
     start: (el, copyId, q, at) => {
       stop()
       const playlist = url(liveUrl(copyId, q))
-      if (!android()) {
+      if (!isGoogleTv()) {
         el.src = playlist
         el.load()
         return true

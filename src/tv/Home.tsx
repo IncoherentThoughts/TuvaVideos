@@ -1,5 +1,5 @@
 // The TV home (docs/tv-spec.md 5.1): the rails under a header with Search and Random.
-import { useMemo } from "preact/hooks"
+import { useLayoutEffect, useMemo } from "preact/hooks"
 import { findByKey, itemsIn, moveFocus } from "./focus"
 import { useKeyHandler } from "./input"
 import { openTile } from "./open"
@@ -10,6 +10,11 @@ import { TileView } from "./ui"
 export function Home({ nav, active }: { nav: Nav; active: boolean }) {
   const rails = useMemo(() => buildRails(nav.data), [nav.data])
   const { root, onFocusIn, ensure } = useScreen(active, true, (r) => itemsIn(r).find((e) => e.closest(".rail")) ?? findByKey(r, "h-search"))
+
+  // The reload after the Player can move the tile focus is on (it was just watched), and a moved element loses focus.
+  useLayoutEffect(() => {
+    if (active) ensure()
+  }, [rails, active])
 
   useKeyHandler(active, (k) => {
     const r = root.current

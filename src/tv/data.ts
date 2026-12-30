@@ -36,6 +36,16 @@ declare global {
 
 export const shell = (): TuvaTvShell | undefined => (typeof window !== "undefined" ? window.tuvaTv : undefined)
 
+/** The Google TV app: its WebView carries the `window.TuvaAndroid` bridge (tv/android/). */
+export const isGoogleTv = (): boolean => typeof window !== "undefined" && "TuvaAndroid" in window
+
+/**
+ * The `crossOrigin` of the Player's <video>. On Google TV the page is `file://`, so a Copy is another site's media and
+ * Web Audio (the saved Audio settings) plays silence without CORS; the Library Server allows the shell's `null` Origin.
+ * Samsung and LG are left as they are.
+ */
+export const mediaCors = (): "anonymous" | undefined => (isGoogleTv() ? "anonymous" : undefined)
+
 /** No trailing slash. */
 export const base = (): string => (shell()?.base ?? (typeof location !== "undefined" ? location.origin : "")).replace(/\/+$/, "")
 

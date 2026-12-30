@@ -32,3 +32,16 @@ A TV that only offers **Wireless debugging** needs `adb pair <ip>:<pairing port>
 Made on the first build in `~/.tuvavideos-android/` (`release.p12` and `release.pass`), outside the repo, and never
 overwritten. Back that folder up: the TV only takes an update signed with the same key, else the app has to be
 uninstalled first.
+
+## Try it in an emulator
+
+Use an unlocked emulator with a 1920x1080 screen: on one still showing a lock screen the launch step says the activity
+does not exist. The emulator reaches the Mac at `10.0.2.2`, which the server sees as this machine, so it has to run
+with `TUVA_TV_LOOPBACK=1` and the TV button on. The app always asks on port 4401.
+
+```bash
+bun run gtv-install emulator-5554
+```
+
+`chrome://inspect` in desktop Chrome opens the page's DevTools; `adb shell input keyevent <code>` presses a remote key.
+A phone or tablet emulator does not show the TV launcher tile, and its codecs say nothing about a real TV's.

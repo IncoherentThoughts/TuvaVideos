@@ -19,6 +19,7 @@ import { indexArtist, indexSong, indexVersion, rebuildSearchIndex, reindexChapte
 import type { ApplySharedResult, ArchiveIds, ReplaceWholeTable, SharedChanges, SharedTombstoneRow } from "../../shared/sharedRows";
 import { ARCHIVE_SCHEMA_KEY, getMeta, SHARED_SCHEMA } from "./meta";
 import { freeCollidingIds, mergeStaleVideoInto } from "./rekey";
+import { repointElevated } from "./elevated";
 import { log } from "../log";
 import {
   mapAlbum, mapAlbumCredits, mapArtist, mapPerformance, mapSong, mapTrack, mapTrackArtists, mapVersion, isArchiveTestSong, type Row,
@@ -374,6 +375,10 @@ export function applyShared(db: Db, batch: SharedChanges, opts: ApplyOptions = {
       if (table === "video_proposed_songs") changed.songs.add(t.row_id);
       if (table === "video_proposed_versions") changed.versions.add(t.row_id);
       if (table === "video_proposed_artists") changed.artists.add(t.row_id);
+    }
+    // This machine's own pointers follow a replaced row (§4.4), those an earlier Sync left dangling included.
+    for (const [kind, ids] of Object.entries(repointElevated(db)) as [keyof Omit<Changed, "tracks">, Set<string>][]) {
+      for (const id of ids) changed[kind].add(id);
     }
 
     // ---- the ids-only reconcile (§6.3): archive rows no longer readable, or hard-deleted, go

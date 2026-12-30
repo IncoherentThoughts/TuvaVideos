@@ -16,6 +16,7 @@ import type { ApplySharedResult, Iso, SharedChanges } from "../shared/sharedRows
 import type { Db } from "./db";
 import { applyShared, tsMicros } from "./localCopy/apply";
 import { runArchiveFollowUps } from "./localCopy/followUps";
+import { repointElevated } from "./localCopy/elevated";
 import {
   ARCHIVE_SCHEMA_KEY, getMeta, RECONCILE_PENDING_KEY, RECONCILE_PENDING_LINE, readSessionRecord, sessionEpoch, SHARED_SCHEMA, setMeta, updateSessionRecord, writeSessionRecord,
 } from "./localCopy/meta";
@@ -153,6 +154,7 @@ const EPOCH = "1970-01-01T00:00:00.000Z";
  * pull overwrites each one and replaces its children wholesale. Run inside the apply's transaction.
  */
 export function wipeShared(db: Db): number {
+  repointElevated(db); // the wipe takes the stored tombstones: what they still owe this machine's pointers goes first
   let n = 0;
   for (const t of WIPED_TABLES) n += db.query(`DELETE FROM ${t}`).run().changes;
   db.query(`UPDATE videos SET updated_at = ? WHERE id IN (SELECT video_id FROM video_local WHERE shared = 1)`).run(EPOCH);

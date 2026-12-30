@@ -7,6 +7,7 @@ import type { ArtistDto, VideoDto } from "../shared/types";
 import { NameFilter, SortControls } from "./ListControls";
 import { api, apiError, loadArtists, reloadAll, useStore } from "./data";
 import { RowActions, useRowRoles } from "./ProposedRows";
+import { focusOnMount } from "./focus";
 import { navigate } from "./router";
 import { Poster, ProposedMark } from "./ui";
 
@@ -68,7 +69,7 @@ function NameField({ a }: { a: ArtistDto }) {
     <span class="nm-edit" onClick={(e) => e.stopPropagation()}>
       <input
         class="nm-in"
-        autoFocus
+        ref={focusOnMount}
         value={text}
         aria-label="Artist name"
         onInput={(e) => setText((e.target as HTMLInputElement).value)}

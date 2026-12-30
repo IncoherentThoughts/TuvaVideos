@@ -27,7 +27,7 @@ import { deleteVideo, removeCopies } from "./deleteVideo";
 import { deletedMatches, kindsOf, rowInfo, sharedSuggestions } from "./sharedWrites";
 import { clearShelved, dropShelved, listEdits, markShelvedSeen, shelvedItems, unseenShelvedVideos, videoHistory } from "./editHistory";
 import { serveFile } from "./stream";
-import { servesShell } from "../shared/routes";
+import { canBePage, servesShell } from "../shared/routes";
 import type { KeyframeIndex } from "./keyframes";
 import { NO_TRASH_NOTICE, resolveTrash } from "./platform";
 import { run } from "./proc";
@@ -539,6 +539,11 @@ export function createHandler(s: Services) {
     return withFrameHeaders(await route(req));
   };
 
+  /** The app's page (`index.html`). */
+  function shell(status = 200): Response {
+    return new Response(Bun.file(join(s.cfg.webDir, "index.html")), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  }
+
   async function route(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
@@ -691,8 +696,7 @@ export function createHandler(s: Services) {
         if (p === "/api/scan") return json(s.scanner.progress());
         if (p === "/api/onboarding") return json(onboardingState());
         // Client routes (hand-rolled history routing, spec 9): every one serves the shell (the list is the router's, shared/routes.ts).
-        if (servesShell(p))
-          return new Response(Bun.file(join(s.cfg.webDir, "index.html")), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+        if (servesShell(p)) return shell();
       }
       if (req.method === "POST") {
         if (p === "/api/tv/on") {
@@ -1205,6 +1209,8 @@ export function createHandler(s: Services) {
         setTimeout(s.quit, 200); // after the reply has left
         return json({ quitting: true }, 202);
       }
+      // A browser going to a mistyped page address gets the app, which says "No such page".
+      if (req.method === "GET" && req.headers.get("accept")?.includes("text/html") && canBePage(p)) return shell(404);
       return json({ error: "not found" }, 404);
     } catch (e) {
       return json({ error: String((e as Error).message ?? e) }, 500);

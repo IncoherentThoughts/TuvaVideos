@@ -7,6 +7,7 @@ import {
 } from "../shared/libraryView";
 import type { SongDto, VideoDto } from "../shared/types";
 import { api, useStore } from "./data";
+import { emptyGridText } from "./emptyTexts";
 import { sortKeysOf } from "./sortHold";
 import { libraryFiltered, libraryStart } from "../shared/playlistStart";
 import { savePlayingFrom } from "./playingFrom";
@@ -171,10 +172,12 @@ export function Library({ search }: { search: string }) {
       {onboarding?.show === "panel" && <FirstLaunchPanel signIn={session.record ? undefined : openSignIn} />}
       {videos && videos.length === 0 && onboarding && onboarding.show !== "none" ? null :videos && shown.length === 0 ? (
         <div class="empty-state">
-          No Videos match these filters.{" "}
-          <Link href="/" class="muted" style={{ textDecoration: "underline" }}>
-            Clear them
-          </Link>
+          {emptyGridText(videos.length, onboarding?.rootCount ?? 0)}{" "}
+          {videos.length > 0 && (
+            <Link href="/" class="muted" style={{ textDecoration: "underline" }}>
+              Clear them
+            </Link>
+          )}
         </div>
       ) : (
         <>

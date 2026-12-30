@@ -9,6 +9,7 @@ import {
 import type { SongListDto } from "../shared/types";
 import { NameFilter, SortControls } from "./ListControls";
 import { api, apiError, useStore } from "./data";
+import { focusOnMount } from "./focus";
 import { openLyrics } from "./lyricsNav";
 import { navigate } from "./router";
 import { Poster } from "./ui";
@@ -116,7 +117,7 @@ export function Songs({ search }: { search: string }) {
         ) : (
           <input
             class="pk-in"
-            autoFocus
+            ref={focusOnMount}
             placeholder="Song name (Enter to create)"
             aria-label="New local Song name"
             onKeyDown={(e) => {

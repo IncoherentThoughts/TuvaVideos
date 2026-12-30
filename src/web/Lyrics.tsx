@@ -14,6 +14,7 @@ import { api, apiError } from "./data";
 import { SongPicker } from "./HeaderEdit";
 import { draftStash, LyricsEditor } from "./LyricsEditor";
 import { AddProposedVersion, RowActions, useRowRoles } from "./ProposedRows";
+import { focusOnMount } from "./focus";
 import { ProposedMark } from "./ui";
 
 const SCRIPT_STORE = "tuva.lyricsScript";
@@ -218,7 +219,7 @@ export function LyricsReader({ songId, versionId, fromChapter = false, onClose, 
             ) : song?.local && renaming ? (
               <input
                 class="pk-in ttl-in"
-                autoFocus
+                ref={focusOnMount}
                 value={song.name}
                 aria-label="Song name"
                 onKeyDown={(e) => {

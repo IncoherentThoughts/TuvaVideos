@@ -32,7 +32,10 @@ const ROWS: Array<[FailureReason, RegExp]> = [
   ["no_js_runtime", /JavaScript runtime|n challenge|Signature extraction failed/i],
   ["private", /Private video/i],
   ["geo", /geo.?restrict|not available from your location|in your country/i],
-  ["unavailable", /Video unavailable|This video is unavailable|has been removed|There is no video in this post/i],
+  ["unavailable", /Video unavailable|This video is unavailable|has been removed|There is no video in this post|HTTP Error (404|410)/i],
+  // Any other 4xx (403 is often temporary on YouTube) fails this item only; a server that answered is not a dead line.
+  // 408 is a timeout.
+  ["unknown", /HTTP Error 4(?!08)\d\d/i],
   ["network", /Unable to download|timed out|Connection|Temporary failure in name resolution|Got error|HTTP Error 5\d\d/i],
 ];
 

@@ -209,7 +209,7 @@ From the last `ERROR:` line, by regex in `src/server/downloads/classify.ts`, tes
 
 | Class (`reason`) | Match (case-insensitive) | Action |
 |---|---|---|
-| `unavailable` | `Video unavailable`, `This video is unavailable`, `has been removed`, `There is no video in this post` | failed, permanent |
+| `unavailable` | `Video unavailable`, `This video is unavailable`, `has been removed`, `There is no video in this post`, `HTTP Error 404`, `HTTP Error 410` | failed, permanent |
 | `private` | `Private video` | failed, permanent |
 | `geo` | `geo restrict`, `not available from your location`, `in your country` | failed, permanent |
 | `login_wall` | Instagram: `redirected to the login page`, `Restricted Video`, `empty media response` | Instagram path §5.4; reason shown as "login wall or removed post" |
@@ -219,6 +219,7 @@ From the last `ERROR:` line, by regex in `src/server/downloads/classify.ts`, tes
 | `youtube_signin` | `Sign in to confirm`, `Please sign in` (YouTube bot check) | rate-limit path (treated like 429) |
 | `rate_limited` | `HTTP Error 429`, `rate-limited`, `Too Many Requests` | §4.5 |
 | `disk_full` | `No space left on device`, `Errno 28` | stops the job, §4.5 |
+| `unknown` | any other `HTTP Error 4\d\d` except 408 and 429 (a 403 is often temporary); matched before `network` | failed, retryable by Retry failed |
 | `network` | `Unable to download`, `timed out`, `Connection`, `Temporary failure in name resolution`, `Got error` after retries, `HTTP Error 5\d\d` | §4.5 |
 | `no_js_runtime` | `JavaScript runtime`, `n challenge`, `Signature extraction failed` | waiting until a runtime exists, then once more; failed after |
 | `unknown` | anything else | failed, retryable by Retry failed |
@@ -229,6 +230,7 @@ The `error_line` is kept verbatim; the Failure report shows the class's words an
 
 - **Picking:** the runner fills two slots with the lowest `queue_pos` items in `queued` whose `not_before` has passed, whose site is not paused, and, for Instagram, only when no other Instagram item is running and the Instagram pause (§5.4) has elapsed.
 - **Network:** a `network` failure (after yt-dlp's own retries) puts the item back in line (not failed, `attempts` unchanged) as `waiting` with `reason` `network`, stops the other running items the same way (partials kept), and pauses the whole queue as **offline**. The probe's first success turns every `waiting`/`network` item back to `queued`. The runner probes connectivity (`HEAD https://www.youtube.com/generate_204`, 5 s timeout) every 15 s, doubling to 2 min, and resumes on the first success. Dialog: "Waiting for connection…". Interrupted items resume from their `.part`.
+- **Network failure with the connection up:** when the first probe after a `network` failure succeeds (no probe failed), the failure is charged to the item that caused it: `attempts` + 1. The third such failure of one item fails it as `network` and the others go on. A run that got more bytes than the earlier ones starts the count again, and so does a probe that fails (a real outage costs no attempts).
 - **429 / YouTube sign-in check:** the item goes `waiting` (`reason` `rate_limited`, `not_before` = the site's resume time, then `queued` by itself) and only that **site** pauses: 1 min, then 5, then 10 (by the site's consecutive limits; a second item hitting the limit while the site is already paused does not escalate it). The third consecutive rate limit on one item fails it as `rate_limited`, and the site rests that 10 min too. A `youtube_signin` is stored and shown as `rate_limited`. Other sites keep downloading. A success on the site resets its backoff.
 - **Disk:** before Confirm, the estimate check of §3.4. At run time, `disk_full` fails the item, pauses the queue (the other running items are stopped, partials kept) and shows "Disk full: free space on <volume> and press Resume" (`diskFull: { dir }` in the snapshot); Resume also puts the items that the full disk failed back to `queued`.
 - **Pause:** `queue_paused = 1`; running processes are killed (partials kept) and their items go back to `queued`. Resume clears it.

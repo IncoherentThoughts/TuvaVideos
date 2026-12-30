@@ -28,6 +28,8 @@ export const SLOTS = 2;
 export const RATE_LIMIT_MINUTES = [1, 5, 10] as const;
 export const PROBE_FIRST_MS = 15_000;
 export const PROBE_MAX_MS = 120_000;
+/** `network` failures with the connection up after which the item itself is failed. */
+export const NETWORK_TRIES = 3;
 export const IG_PAUSE_MIN_MS = 3_000;
 export const IG_PAUSE_SPAN_MS = 5_000;
 const JS_POLL_MS = 30_000;
@@ -213,7 +215,10 @@ export class DownloadQueue {
   private paused: boolean;
   /** False after a restart until Resume, a Confirm or a card click (§4.7). */
   private started = false;
-  private offline: { since: number; delay: number; nextProbeAt: number } | null = null;
+  /** `itemId`/`errorLine`: the failure that took the queue offline; `confirmed`: a probe failed too, so the line really was down. */
+  private offline: { since: number; delay: number; nextProbeAt: number; itemId: number; errorLine: string | null; confirmed: boolean } | null = null;
+  /** Per item: `network` failures with the connection up, and the most bytes any of those runs reached. */
+  private netFails = new Map<number, { n: number; bytes: number }>();
   private diskFull: { dir: string } | null = null;
   private sitePause = new Map<ItemSource, number>();
   private siteStrikes = new Map<ItemSource, number>();
@@ -809,6 +814,7 @@ export class DownloadQueue {
     this.patch(item.id, { state, file_path: abs, done_bytes: size ?? this.item(item.id)?.exact_bytes ?? null, speed_bps: null, eta_s: null, finished_at: iso(t) });
     this.siteStrikes.delete(item.source);
     this.rlCount.delete(item.id);
+    this.netFails.delete(item.id);
     this.afterRun(item, t);
     this.recent.set(item.video_id, { itemId: item.id, at: t });
     this.checkJobFinished(item.job_id);
@@ -834,7 +840,7 @@ export class DownloadQueue {
   private onFailure(item: ItemRow & { dest_dir: string; quality: JobRow["quality"] }, ctl: Ctl, reason: FailureReason, errorLine: string | null, usedCookies: Cookies | null) {
     switch (reason) {
       case "network":
-        return this.goOffline(item, ctl);
+        return this.goOffline(item, ctl, errorLine);
       case "rate_limited":
       case "youtube_signin":
         return this.rateLimited(item, ctl, errorLine);
@@ -881,13 +887,13 @@ export class DownloadQueue {
     this.patch(item.id, { state: to, attempts: Math.max(0, item.attempts), speed_bps: null, eta_s: null, ...p });
   }
 
-  private goOffline(item: ItemRow, ctl: Ctl) {
+  private goOffline(item: ItemRow, ctl: Ctl, errorLine: string | null) {
     this.release(ctl);
     this.note(item, "network failure: waiting for a connection");
-    this.requeue(item, "waiting", { reason: "network", attempts: Math.max(0, item.attempts - 1), not_before: null });
+    this.requeue(item, "waiting", { reason: "network", attempts: Math.max(0, (this.item(item.id)?.attempts ?? 0) - 1), not_before: null });
     if (!this.offline) {
       const t = this.now();
-      this.offline = { since: t, delay: PROBE_FIRST_MS, nextProbeAt: t + PROBE_FIRST_MS };
+      this.offline = { since: t, delay: PROBE_FIRST_MS, nextProbeAt: t + PROBE_FIRST_MS, itemId: item.id, errorLine, confirmed: false };
       // The rest would only burn their retries against a dead line: stop them (partials stay) and wait with the others.
       for (const c of [...this.running.values()]) void this.stop(c, "waiting", { reason: "network" });
       this.armProbe();
@@ -918,12 +924,34 @@ export class DownloadQueue {
     if (ok) {
       this.offline = null;
       this.db.prepare("UPDATE download_item SET state = 'queued', reason = NULL, not_before = NULL WHERE state = 'waiting' AND reason = 'network'").run();
+      if (!o.confirmed) this.blameItem(o.itemId, o.errorLine);
       this.tick();
     } else {
+      o.confirmed = true;
+      this.netFails.delete(o.itemId);
       o.delay = Math.min(o.delay * 2, PROBE_MAX_MS);
       o.nextProbeAt = this.now() + o.delay;
       this.armProbe();
     }
+  }
+
+  /**
+   * The first probe found the connection up, so the failure is the item's own (§4.5): it costs an attempt, and the last
+   * one fails it instead of taking the queue offline for ever. A run that got further than before starts the count again.
+   */
+  private blameItem(itemId: number, errorLine: string | null) {
+    const item = this.item(itemId);
+    if (item?.state !== "queued") return; // cancelled meanwhile
+    const last = this.netFails.get(itemId);
+    const bytes = item.done_bytes ?? 0;
+    const n = last && bytes <= last.bytes ? last.n + 1 : 1;
+    this.patch(itemId, { attempts: item.attempts + 1 });
+    if (n < NETWORK_TRIES) {
+      this.netFails.set(itemId, { n, bytes: Math.max(bytes, last?.bytes ?? 0) });
+      return;
+    }
+    this.netFails.delete(itemId);
+    this.fail(item, { itemId, source: item.source, dead: true, run: null }, "network", errorLine);
   }
 
   private rateLimited(item: ItemRow, ctl: Ctl, errorLine: string | null) {

@@ -310,6 +310,24 @@ describe("Library Server listener", () => {
     expect(lines.filter((l) => l.includes("TV 127.0.0.1: 403 GET /api/videos (Origin is not the TV app)"))).toHaveLength(1);
   });
 
+  test("the script and the lists are gzipped for a TV that takes it; small, HEAD and media answers are not", async () => {
+    // decompress: false shows what is on the wire
+    const wire = (path: string, encoding: string, method = "GET") => fetch(tvBase + path, { method, decompress: false, headers: { ...tvModel, "accept-encoding": encoding } } as RequestInit);
+    for (const path of ["/tv.js", "/tv.css", "/api/videos"]) {
+      const plain = await wire(path, "identity");
+      const packed = await wire(path, "gzip, deflate");
+      expect([path, plain.headers.get("content-encoding"), packed.headers.get("content-encoding")]).toEqual([path, null, "gzip"]);
+      expect(packed.headers.get("content-type")).toBe(plain.headers.get("content-type"));
+      expect(packed.headers.get("vary")).toContain("accept-encoding");
+      const [a, b] = [new Uint8Array(await plain.arrayBuffer()), new Uint8Array(await packed.arrayBuffer())];
+      expect(b.length).toBeLessThan(a.length);
+      expect(new TextDecoder().decode(Bun.gunzipSync(b))).toBe(new TextDecoder().decode(a));
+    }
+    const copyId = (await j("/api/videos")).find((v: any) => v.youtubeId === "aaaaaaaaaaa").copies[0].id;
+    for (const [path, method] of [["/api/health", "GET"], ["/api/videos", "HEAD"], [`/copy/${copyId}`, "GET"]] as const)
+      expect([path, (await wire(path, "gzip", method)).headers.get("content-encoding")]).toEqual([path, null]);
+  });
+
   test("the two writes work over the TV listener", async () => {
     const vid = (await j("/api/videos")).find((v: any) => v.youtubeId === "aaaaaaaaaaa").id; // the 70 s one: Resume near the end stores 0
     const r = await tvReq(`/api/videos/${vid}/resume`, { method: "POST", headers: tvModel, body: JSON.stringify({ resumeS: 12.5 }) });

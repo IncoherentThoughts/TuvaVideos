@@ -9,7 +9,9 @@
 //   localIp(): string | null,                 // webapis.network.getIp() on the TV
 //   model(): string,                          // X-Tuva-TV header value
 //   onState(state),
-//   seedAddress?: string                      // desktop testing: stands in for a stored last address
+//   seedAddress?: string,                     // desktop testing: stands in for a stored last address
+//   fastStart?: boolean                       // Google TV: when the last address answers, connect without the sweep (see
+//                                             // collect); a slow sweep later keeps the list of other servers fresh
 // }
 //
 // States passed to onState:
@@ -32,10 +34,17 @@
   const HEALTH_MARK = "TuvaVideos TV Server"
   const STORE_KEY = "tuva.tv.last"
   const PIN_KEY = "tuva.tv.pin" // the server picked by hand (side pane, or the UI's restart): one reload goes straight to it
+  const SEEN_KEY = "tuva.tv.seen" // fastStart: every server the last whole sweep found, asked along with the last address
   const CHOOSE_KEY = "tuva.tv.choose" // the next start() opens the connection chooser instead of connecting by itself
   const PROBE_TIMEOUT_MS = 2000
   const ACCESS_TIMEOUT_MS = 10000
   const SWEEP_IN_FLIGHT = 32
+  // fastStart. Asking a silent address costs ARP broadcasts, and on 2.4 GHz a sweep slows the UI's own loading several
+  // times over: so the sweep starts late, and the one behind the running UI is slow.
+  const HEAD_START_MS = 800
+  const GRACE_MS = 500 // how long the last address waits for the other servers it knows of
+  const LATER_MS = 60000
+  const LATER_IN_FLIGHT = 4
   const RETRY_MS = 5000
   const DENIED_RETRY_MS = 3000
   const WATCH_MS = 5000
@@ -172,8 +181,8 @@
     }
     const probe = async (addr) => !!(await probeInfo(addr))
 
-    /** Every address on prefix.1-254 (minus skip) whose health answers, 32 requests in flight. */
-    async function sweep(prefix, skip, alive, onFound) {
+    /** Every address on prefix.1-254 (minus skip) whose health answers, `width` requests in flight. */
+    async function sweep(prefix, skip, alive, onFound, width) {
       const hosts = []
       for (let i = 1; i <= 254; i++) if (!skip.includes(prefix + i)) hosts.push(prefix + i)
       let next = 0
@@ -185,14 +194,16 @@
           if (info && alive()) onFound(info)
         }
       }
-      await Promise.all(Array.from({ length: SWEEP_IN_FLIGHT }, worker))
+      await Promise.all(Array.from({ length: width || SWEEP_IN_FLIGHT }, worker))
     }
 
     /**
      * The last address and the sweep of the TV's /24, together, collecting every answer (home-server-spec §4.2).
      * Servers that answered earlier in this run (a typed address on another subnet, say) are asked again too.
      * onStep(names) reports progress. Resolves to the answers in the order they came. With stopOnHome it resolves as
-     * soon as the Home Server answers (the TV connects to it without the picker), leaving the rest of the sweep unasked.
+     * soon as the Home Server answers (the TV connects to it without the picker), leaving the rest of the sweep unasked. With
+     * fastStart too, it asks the last address and the servers of the last whole sweep first, and resolves without a sweep
+     * when the last address is the only one of them that answers; the sweep starts HEAD_START_MS later otherwise.
      */
     async function collect(outerAlive, onStep, stopOnHome) {
       const last = lastAddress()
@@ -200,7 +211,9 @@
       let homeHit = null
       let homeFound = () => {}
       const homeP = new Promise((r) => (homeFound = r))
-      const alive = () => outerAlive() && !homeHit
+      const quick = !!(stopOnHome && env.fastStart && last)
+      let over = false
+      const alive = () => outerAlive() && !homeHit && !over
       const add = (info) => {
         known[info.address] = true
         if (stopOnHome && info.home && !homeHit) {
@@ -218,27 +231,61 @@
       const jobs = []
       const direct = []
       if (last && isAddress(last)) direct.push(last)
+      if (quick) for (const a of seenServers()) if (a !== last && a !== ownIp) direct.push(a)
       for (const a in known) if (direct.indexOf(a) < 0 && (!prefix || a.indexOf(prefix) !== 0)) direct.push(a)
       if (onStep && (prefix || direct.length)) onStep([])
       for (const a of direct) jobs.push(probeInfo(a).then((info) => info && alive() && add(info)))
       if (prefix) {
         const skip = direct.slice()
         if (ownIp) skip.push(ownIp)
-        jobs.push(sweep(prefix, skip, alive, add))
+        const go = () => (alive() ? sweep(prefix, skip, alive, add) : undefined)
+        jobs.push(quick ? sleep(HEAD_START_MS).then(go) : go())
       }
-      await Promise.race([Promise.all(jobs), homeP])
+      const ends = [Promise.all(jobs).then(() => outerAlive() && !homeHit && !over && saveSeen()), homeP]
+      if (quick) {
+        // jobs[0] is the last address. Another one that answered too means a choice: that waits for the whole sweep.
+        const others = Promise.race([Promise.all(jobs.slice(1, direct.length)), sleep(GRACE_MS)])
+        ends.push(new Promise((done) => jobs[0].then(() => others).then(() => found.length === 1 && found[0].address === last && done())))
+      }
+      await Promise.race(ends)
+      over = true
       return found
+    }
+    function seenServers() {
+      try {
+        const list = JSON.parse(env.storage.getItem(SEEN_KEY) || "[]")
+        return Array.isArray(list) ? list.filter((a) => typeof a === "string" && isAddress(a)) : []
+      } catch {
+        return []
+      }
+    }
+    function saveSeen() {
+      if (!env.fastStart) return
+      try {
+        env.storage.setItem(SEEN_KEY, JSON.stringify(Object.keys(known)))
+      } catch {}
+    }
+    /** Behind the running UI, once: find servers that are new since, so the next start asks them too. */
+    async function sweepLater(addr, myGen) {
+      const alive = () => myGen === gen
+      await sleep(LATER_MS)
+      const ownIp = safe(env.localIp)
+      const prefix = subnetPrefix(ownIp) || subnetPrefix(addr)
+      if (!alive() || !prefix) return
+      await sweep(prefix, [addr, ownIp], alive, (info) => (known[info.address] = true), LATER_IN_FLIGHT)
+      if (alive()) saveSeen()
     }
     const sweepDetail = () => {
       const p = subnetPrefix(safe(env.localIp)) || subnetPrefix(lastAddress())
       return p ? `${p}1–254` : ""
     }
 
-    /** "ok" | "denied" | "down": GET /api/videos with this TV's name. */
+    /** "ok" | "denied" | "down": HEAD /api/videos with this TV's name. */
     async function checkAccess(base) {
       try {
         return await timed(ACCESS_TIMEOUT_MS, async (signal) => {
-          const res = await env.fetch(`${base}/api/videos`, { signal, headers: { "X-Tuva-TV": env.model() } })
+          // HEAD: the list itself is several MB, and unread it would still come down next to /tv.js
+          const res = await env.fetch(`${base}/api/videos`, { method: "HEAD", signal, headers: { "X-Tuva-TV": env.model() } })
           if (res.status === 403) return "denied"
           return res.ok ? "ok" : "down"
         })
@@ -293,6 +340,7 @@
           connected = info
           emit({ kind: "ready", base, address: addr, name: info.name })
           watch(info, base, myGen)
+          if (env.fastStart) sweepLater(addr, myGen)
           return true
         }
         if (r === "down") return false
@@ -473,6 +521,6 @@
     normalizeTyped,
     parseHealth,
     orderServers,
-    constants: { PORT, HEALTH_MARK, PROBE_TIMEOUT_MS, SWEEP_IN_FLIGHT, RETRY_MS, DENIED_RETRY_MS, WATCH_MS, STORE_KEY, PIN_KEY, CHOOSE_KEY },
+    constants: { PORT, HEALTH_MARK, PROBE_TIMEOUT_MS, SWEEP_IN_FLIGHT, HEAD_START_MS, GRACE_MS, LATER_MS, RETRY_MS, DENIED_RETRY_MS, WATCH_MS, STORE_KEY, PIN_KEY, CHOOSE_KEY, SEEN_KEY },
   }
 })(typeof globalThis !== "undefined" ? globalThis : window)

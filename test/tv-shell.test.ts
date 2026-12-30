@@ -47,7 +47,7 @@ function fakeClock() {
 
 type Handler = (addr: string, path: string) => Resp | "hang" | "refuse"
 
-function setup(handler: Handler, opts: { last?: string; ip?: string | null } = {}) {
+function setup(handler: Handler, opts: { last?: string; ip?: string | null; fast?: boolean } = {}) {
   const clock = fakeClock()
   const calls: { url: string; headers?: Record<string, string> }[] = []
   let inFlight = 0
@@ -78,6 +78,7 @@ function setup(handler: Handler, opts: { last?: string; ip?: string | null } = {
     },
     localIp: () => (opts.ip === undefined ? "192.168.4.56" : opts.ip),
     model: () => "MRN85R85HAFXZA",
+    fastStart: opts.fast,
     onState: (s: any) => states.push(s),
   }
   const disc = D().create(env)
@@ -172,6 +173,81 @@ describe("discovery order", () => {
     await t.clock.advance(10)
     expect(t.kinds()).toEqual(["typing"])
     expect(t.states.at(-1)).toEqual({ kind: "typing", prefix: "" })
+  })
+})
+
+describe("fast start (Google TV)", () => {
+  const LAST = "192.168.4.200"
+  const MINI = "192.168.4.9"
+  const body = (name: string, home = false) => JSON.stringify({ app: "TuvaVideos TV Server", name, home })
+  /** Named addresses answer; every other one hangs, as an unused address does. */
+  const only = (names: Record<string, string>, home?: string): Handler => (addr, p) =>
+    !(addr in names) ? "hang" : p === "/api/health" ? resp(200, body(names[addr], addr === home)) : resp(200, "[]")
+  const start = async (handler: Handler, seen?: string[]) => {
+    const t = setup(handler, { last: LAST, fast: true })
+    if (seen) t.store.set("tuva.tv.seen", JSON.stringify(seen))
+    t.disc.start()
+    await t.clock.advance(1)
+    return t
+  }
+  const asked = (t: { calls: { url: string }[] }) => new Set(t.calls.filter((c) => c.url.endsWith("/api/health")).map((c) => c.url)).size
+
+  test("the last address answers: connected at once, nobody else asked", async () => {
+    const t = await start(only({ [LAST]: "a" }))
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: LAST })
+    await t.clock.advance(5000)
+    expect(asked(t)).toBe(1)
+  })
+
+  test("a known server that is off costs only the grace", async () => {
+    const t = await start(only({ [LAST]: "a" }), [LAST, MINI])
+    expect(t.states.at(-1).kind).toBe("looking")
+    await t.clock.advance(D().constants.GRACE_MS)
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: LAST })
+    expect(asked(t)).toBe(2)
+  })
+
+  test("a known Home Server still wins over the last address", async () => {
+    const t = await start(only({ [LAST]: "a", [MINI]: "mini" }, MINI), [MINI])
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: MINI })
+  })
+
+  test("another known server answers too: the whole sweep, then the picker", async () => {
+    const t = await start(only({ [LAST]: "a", [MINI]: "b", "192.168.4.77": "c" }), [MINI])
+    await t.clock.advance(5000)
+    expect(t.states.at(-1).kind).toBe("looking")
+    await t.clock.advance(20000)
+    expect(t.states.at(-1).kind).toBe("picker")
+    expect(t.states.at(-1).servers.map((s: any) => s.name)).toEqual(["a", "b", "c"])
+  })
+
+  test("the last address is gone: the sweep starts a moment later, finds the Mac and remembers it", async () => {
+    const t = await start(only({ "192.168.4.30": "a" }))
+    expect(asked(t)).toBe(1)
+    await t.clock.advance(D().constants.HEAD_START_MS)
+    expect(asked(t)).toBe(1 + 32 + 1) // .30 answers at once and frees its place
+    await t.clock.advance(20000)
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: "192.168.4.30" })
+    expect(JSON.parse(t.store.get("tuva.tv.seen")!)).toEqual(["192.168.4.30"])
+  })
+
+  test("a new Home Server is found behind the running UI, and the next start goes to it", async () => {
+    const t = await start(only({ [LAST]: "a", [MINI]: "mini" }, MINI))
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: LAST })
+    await t.clock.advance(D().constants.LATER_MS + 140000)
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: LAST }) // the session is left alone
+    expect(JSON.parse(t.store.get("tuva.tv.seen")!).sort()).toEqual([LAST, MINI].sort())
+    t.disc.start()
+    await t.clock.advance(1)
+    expect(t.states.at(-1)).toMatchObject({ kind: "ready", address: MINI })
+  })
+
+  test("the chooser lists everything: no shortcut", async () => {
+    const t = setup(only({ [LAST]: "a", "192.168.4.250": "z" }), { last: LAST, fast: true })
+    t.disc.openChooser()
+    await t.clock.advance(20000)
+    expect(t.states.at(-1)).toMatchObject({ kind: "picker", manual: true })
+    expect(t.states.at(-1).servers.length).toBe(2)
   })
 })
 
@@ -580,6 +656,7 @@ describe("shell on Google TV (window.TuvaAndroid)", () => {
   test("address, model and exit come from the bridge; a reload lets the screen sleep again", () => {
     const a = android()
     const s = runShell({ TuvaAndroid: a.bridge })
+    expect(s.env().fastStart).toBe(true)
     expect(s.env().localIp()).toBe("192.168.4.56")
     expect(s.env().model()).toBe("Google TV Acme Panel")
     s.exit()
@@ -614,6 +691,7 @@ describe("shell without the bridge", () => {
   test("Samsung: webapis and tizen as before", () => {
     const tv = samsung()
     const s = runShell(tv.platform)
+    expect(s.env().fastStart).toBe(false)
     expect(s.env().localIp()).toBe("192.168.4.60")
     expect(s.env().model()).toBe("MRN85")
     s.exit()

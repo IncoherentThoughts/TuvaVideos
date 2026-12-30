@@ -331,6 +331,7 @@
     localIp,
     model,
     seedAddress: params.get("addr") || undefined,
+    fastStart: !!droid, // measured on a Google TV only; Samsung and LG still sweep at every start
     onState(s) {
       const entering = s.kind === "typing" && prevKind !== "typing"
       prevKind = s.kind

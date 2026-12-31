@@ -4,6 +4,7 @@ import { sep } from "node:path";
 import { findBin, type Config } from "../config";
 import type { Db } from "../db";
 import type { HomeServer } from "../homeServer";
+import { adoptHomeMe } from "../meState";
 import { homeDownloadSnapshot, localIdentities } from "../homeVideos";
 import { newUuid } from "../localCopy/ids";
 import { rebuildSearchIndex } from "../search";
@@ -32,6 +33,7 @@ export async function probeConnectivity(fetchFn: typeof fetch = fetch): Promise<
  * carried (the index does not list them: they were the Home Server's Local rows).
  */
 export function applyHomeData(db: Db, videoId: string, snap: HomeSnapshot, since: string): boolean {
+  adoptHomeMe(db); // §6: the star and the place it had as the Home Server's come along
   const v = db.query("SELECT v.created_at, COALESCE(l.shared, 0) AS shared FROM videos v LEFT JOIN video_local l ON l.video_id = v.id WHERE v.id = ?").get(videoId) as { created_at: string; shared: number } | null;
   if (!v || v.shared || v.created_at < since) return false;
   const now = new Date().toISOString();

@@ -8,12 +8,13 @@ import { join } from "node:path";
 import { migrate } from "../src/server/db";
 import { recordResume, setFavorite } from "../src/server/catalog";
 import { HomeSync } from "../src/server/homeSync";
+import { HomeServer } from "../src/server/homeServer";
 import { createMeRoutes } from "../src/server/meRoutes";
-import { favoritesFile, importFavorites, stateSince } from "../src/server/meState";
+import { adoptHomeMe, favoritesFile, importFavorites, stateSince } from "../src/server/meState";
 import { TailscaleCheck } from "../src/server/tailscale";
 import { TvServer } from "../src/server/tv";
 import { matchTvRoute } from "../src/server/tvRoutes";
-import { backupName, chapterStartMs, newer, outboxKey, outboxPlan, parseFavoritesFile } from "../src/shared/meState";
+import { backupName, chapterStartMs, clockOffset, newer, outboxKey, outboxPlan, parseFavoritesFile } from "../src/shared/meState";
 import { insertChapter, insertVideo } from "./helpers/seed";
 
 const MIGRATIONS = join(import.meta.dir, "..", "migrations");
@@ -76,7 +77,7 @@ describe("migration 0027", () => {
 });
 
 /** Two machines: the laptop (a HomeSync) and the Home Server (its /api/me/* routes), with a switch for the network. */
-function machines() {
+function machines(o: { laptopAheadMs?: number; hold?: () => Promise<void> } = {}) {
   const laptop = memDb();
   const mini = memDb();
   const miniDir = mkdtempSync(join(tmp, "mini-"));
@@ -86,10 +87,11 @@ function machines() {
     if (!net.up) throw new Error("unreachable");
     const req = new Request(url, init);
     net.calls.push(`${req.method} ${new URL(url).pathname}`);
+    if (req.method === "PUT") await o.hold?.();
     return (await routes(req, new URL(url))) ?? new Response("{}", { status: 404 });
   }) as typeof fetch;
   const home = { base: () => "http://mac-mini:4401", status: () => ({ connected: net.up }) as never };
-  const sync = new HomeSync({ db: laptop as never, home, machine: () => "MacBook", fetch: f });
+  const sync = new HomeSync({ db: laptop as never, home, machine: () => "MacBook", fetch: f, now: () => Date.now() + (o.laptopAheadMs ?? 0) });
   // a Shared Video (same id on both), an Unshared one known by youtube_id (different ids), one by content hash
   const shared = insertVideo(laptop as never, { title: "Shared", youtube_id: "ys" });
   insertVideo(mini as never, { id: shared, title: "Shared", youtube_id: "ys" });
@@ -216,6 +218,150 @@ describe("two machines: Resume and Favorites follow you", () => {
     expect(stateSince(m.mini as never, s1.now).resume).toEqual([]);
     expect(favoritesFile(m.mini as never, "Mac mini").favorites).toEqual([]);
   });
+});
+
+describe("audit fixes (#345)", () => {
+  const homeOnly = (m: ReturnType<typeof machines>, durationS = 600) => {
+    const id = insertVideo(m.mini as never, { title: "Mini only", youtube_id: "ymini" });
+    m.laptop.query("INSERT INTO home_copy (id, video_id, youtube_id, size, duration_s, available, playback) VALUES (7, ?, 'ymini', 1, ?, 1, 'native')").run(id, durationS);
+    return { id, youtube_id: "ymini", content_hash: null };
+  };
+  const homeMe = (db: Database) => db.query("SELECT video_id, resume_s, favorited_at FROM home_me").all();
+
+  test("the Resume of a Video only the Home Server has waits while it is away, then arrives (F08-02)", async () => {
+    const m = machines();
+    const v = homeOnly(m);
+    m.net.up = false;
+    expect(m.sync.resumeHomeOnly(v, 50, -7)).toEqual({ resumeS: 50, finished: false });
+    await m.sync.flush();
+    expect(outbox(m.laptop)).toBe(1);
+    m.net.up = true;
+    await m.sync.sync();
+    expect(resumeOn(m.mini, v.id)).toBe(50);
+    expect(homeMe(m.laptop)).toEqual([{ video_id: v.id, resume_s: 50, favorited_at: null }]);
+    expect(m.sync.resumeHomeOnly(v, 590, -7)).toEqual({ resumeS: 0, finished: true });
+  });
+
+  test("a change made while a flush runs is sent right after it, never two at once (F08-04)", async () => {
+    let held = 0, most = 0;
+    const waiting: (() => void)[] = [];
+    const m = machines({
+      hold: async () => {
+        most = Math.max(most, ++held);
+        await new Promise<void>((r) => waiting.push(r));
+        held--;
+      },
+    });
+    recordResume(m.laptop as never, m.ids.shared, 10);
+    m.sync.wroteResume(m.ids.shared);
+    while (!waiting.length) await Bun.sleep(1);
+    tick();
+    recordResume(m.laptop as never, m.ids.shared, 20); // the same row changes again while the first is on its way
+    m.sync.wroteResume(m.ids.shared);
+    const done = m.sync.flush();
+    waiting.shift()!();
+    while (!waiting.length) await Bun.sleep(1);
+    expect(outbox(m.laptop)).toBe(1);
+    waiting.shift()!();
+    await done;
+    expect(resumeOn(m.mini, m.ids.shared)).toBe(20);
+    expect(outbox(m.laptop)).toBe(0);
+    expect(most).toBe(1);
+  });
+
+  test("with the Home Server away a flush gives up once, however much was written meanwhile (F08-04)", async () => {
+    const m = machines();
+    m.net.up = false;
+    let tries = 0;
+    const sync = new HomeSync({ db: m.laptop as never, home: { base: () => "http://mac-mini:4401", status: () => ({ connected: true }) as never }, machine: () => "MacBook", fetch: (async (_: string, init?: RequestInit) => { if (init?.method === "PUT") tries++; throw new Error("away"); }) as never });
+    recordResume(m.laptop as never, m.ids.shared, 10);
+    sync.wroteResume(m.ids.shared);
+    sync.wroteResume(m.ids.shared);
+    await sync.flush();
+    await Bun.sleep(20);
+    expect(tries).toBe(1);
+    expect(outbox(m.laptop)).toBeGreaterThan(0);
+  });
+
+  test("a home_me star and place move to the Video once it is this Mac's, newest wins, the waiting change still sent (F08-07)", async () => {
+    const m = machines();
+    await m.sync.firstSync(join(tmp, "a.json"));
+    const v = homeOnly(m);
+    m.net.up = false;
+    const at = m.sync.starHomeOnly(v, true);
+    m.sync.resumeHomeOnly(v, 100, null);
+    const here = insertVideo(m.laptop as never, { title: "Mini only", youtube_id: "ymini" }); // downloaded: its own id here
+    tick();
+    recordResume(m.laptop as never, here, 300); // newer here than the home_me place
+    adoptHomeMe(m.laptop as never);
+    expect(homeMe(m.laptop)).toEqual([]);
+    expect(favOn(m.laptop, "video", here)).toBe(at);
+    expect(resumeOn(m.laptop, here)).toBe(300);
+    m.net.up = true;
+    await m.sync.sync();
+    expect(favOn(m.mini, "video", v.id)).toBe(at);
+    m.sync.wroteFavorite("video", here); // and it syncs as usual from here on
+  });
+
+  test("\"This Mac is the Home Server\" ticked and unticked keeps home_me and the next pull asks for everything (F08-08)", async () => {
+    const m = machines();
+    await m.sync.firstSync(join(tmp, "b.json"));
+    const v = homeOnly(m);
+    m.sync.starHomeOnly(v, true);
+    await m.sync.sync();
+    const home = new HomeServer({ db: m.laptop as never, defaultPort: 4401, localIdentities: () => [], env: {} });
+    home.set({ address: "mac-mini" });
+    const before = homeMe(m.laptop);
+    home.set({ self: true });
+    home.set({ self: false });
+    expect(homeMe(m.laptop)).toEqual(before);
+    expect(m.laptop.query("SELECT 1 FROM download_setting WHERE key = 'home_state_since'").get()).toBeNull();
+  });
+
+  test("clockOffset: jitter is nothing, and an offset in use stays until it is clearly another", () => {
+    const at = (ms: number) => new Date(ms).toISOString();
+    expect(clockOffset(at(11_500), 9_000, 11_000, 0)).toBe(0); // 1.5 s
+    expect(clockOffset(at(610_000), 9_900, 10_100, 0)).toBe(600_000);
+    expect(clockOffset(at(610_300), 9_900, 10_100, 600_000)).toBe(600_000);
+    expect(clockOffset(at(10_000), 9_900, 10_100, 600_000)).toBe(0);
+    expect(clockOffset("nonsense", 0, 1, 42)).toBe(42);
+  });
+
+  for (const skew of [600_000, -600_000]) {
+    test(`with this Mac's clock ${skew > 0 ? "ahead" : "behind"}, the later change wins and repeated syncs move nothing (F08-09)`, async () => {
+      const m = machines({ laptopAheadMs: skew });
+      // as this Mac would stamp it
+      const asLaptop = (table: string, cols: string[], id: string) => {
+        for (const c of cols) {
+          const r = m.laptop.query(`SELECT ${c} AS t FROM ${table} WHERE video_id = ?`).get(id) as { t: string };
+          m.laptop.query(`UPDATE ${table} SET ${c} = ? WHERE video_id = ?`).run(new Date(Date.parse(r.t) + skew).toISOString(), id);
+        }
+      };
+      const row = (db: Database, id: string) => db.query("SELECT resume_s, resume_at, favorited_at, favorite_at FROM video_local WHERE video_id = ?").get(id);
+      await m.sync.firstSync(join(tmp, "c.json"));
+      setFavorite(m.laptop as never, "video", m.ids.shared, true);
+      recordResume(m.laptop as never, m.ids.shared, 200);
+      asLaptop("video_local", ["favorited_at", "favorite_at", "resume_at"], m.ids.shared);
+      m.sync.wroteFavorite("video", m.ids.shared);
+      m.sync.wroteResume(m.ids.shared);
+      await m.sync.sync();
+      const settled = row(m.laptop, m.ids.shared);
+      const there = row(m.mini, m.ids.shared);
+      for (let i = 0; i < 3; i++) {
+        m.laptop.query("DELETE FROM download_setting WHERE key = 'home_state_since'").run(); // everything comes again
+        m.sync.wroteResume(m.ids.shared);
+        await m.sync.sync();
+      }
+      expect(row(m.laptop, m.ids.shared)).toEqual(settled);
+      expect(row(m.mini, m.ids.shared)).toEqual(there);
+      tick();
+      setFavorite(m.mini as never, "video", m.ids.shared, false); // later, on the Home Server
+      recordResume(m.mini as never, m.ids.shared, 700);
+      await m.sync.sync();
+      expect(favOn(m.laptop, "video", m.ids.shared)).toBeNull();
+      expect(resumeOn(m.laptop, m.ids.shared)).toBe(700);
+    });
+  }
 });
 
 describe("/api/me/* on the Library Server", () => {

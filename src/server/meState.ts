@@ -114,6 +114,29 @@ export function applyFavorite(db: Db, res: Resolver, f: MeFavorite): Applied {
   return "applied";
 }
 
+/**
+ * A Video of the Home Server's that is now one of this Mac's (downloaded from it, or arrived any other way): its Resume
+ * and Favorite move from `home_me` to the Video, newest wins, and the `home_me` row goes (audit F08-07). A change still
+ * waiting in `home_outbox` is sent as before. The identity is the one the home index gave (`home_copy`).
+ */
+export function adoptHomeMe(db: Db): void {
+  type Row = { video_id: string; favorited_at: string | null; favorite_at: string | null; resume_s: number | null; resume_at: string | null; youtube_id: string | null; content_hash: string | null };
+  const rows = db
+    .query("SELECT m.*, c.youtube_id, c.content_hash FROM home_me m LEFT JOIN (SELECT video_id, MAX(youtube_id) AS youtube_id, MAX(content_hash) AS content_hash FROM home_copy GROUP BY video_id) c ON c.video_id = m.video_id")
+    .all() as Row[];
+  if (!rows.length) return;
+  const res = new Resolver(db);
+  db.transaction(() => {
+    for (const r of rows) {
+      const video: Identity = { id: r.video_id, youtubeId: r.youtube_id, contentHash: r.content_hash };
+      if (!res.one(video)) continue;
+      if (r.resume_at) applyResume(db, res, { video, resumeS: r.resume_s, resumeAt: r.resume_at });
+      if (r.favorite_at) applyFavorite(db, res, { video, startMs: null, favoritedAt: r.favorited_at, favoriteAt: r.favorite_at });
+      db.query("DELETE FROM home_me WHERE video_id = ?").run(r.video_id);
+    }
+  })();
+}
+
 /** This machine's Favorites as a file (§6.2): Video identity, Chapter start, `favorited_at`, and titles for the reader. */
 export function favoritesFile(db: Db, machine: string): FavoritesFile {
   type Row = { id: string; youtube_id: string | null; content_hash: string | null; title: string; start_s: number | null; chapter_title: string | null; favorited_at: string };

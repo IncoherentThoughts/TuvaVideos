@@ -60,7 +60,7 @@ beforeAll(async () => {
     saved[k] = process.env[k];
     process.env[k] = v;
   }
-  await clip(join(miniRoot, "Concerts", "2019", "Opening night.mp4"), 64, 1); // no source id: identified by its bytes
+  await clip(join(miniRoot, "Concerts", "2019", "Opening night.mp4"), 64, 100); // no source id: identified by its bytes
   await clip(join(miniRoot, "Songs", "Throat singing [aaaaaaaaaaa].mp4"), 96, 1); // a YouTube id
   mkdirSync(laptopRoot, { recursive: true });
   miniTv = freePort();
@@ -116,6 +116,21 @@ describe("a Copy downloaded from the Home Server", () => {
     expect(open.homeCopies[0].size).toBeGreaterThan(0);
   });
 
+  test("its Resume, view and star are taken for it, and an id nobody knows is not (#345)", async () => {
+    const v = (await videos()).find((x) => x.title === "Открытие");
+    const onMini = () => mini.db.query("SELECT resume_s, view_count FROM video_local WHERE video_id = ?").get(v.id) as { resume_s: number; view_count: number } | null;
+    const resume = await post(`/api/videos/${v.id}/resume`, { resumeS: 40, copyId: v.homeCopies[0].id });
+    expect([resume.status, resume.json.resumeS]).toEqual([200, 40]);
+    const view = await post(`/api/videos/${v.id}/view`);
+    expect([view.status, view.json.resumeS]).toEqual([200, 40]);
+    expect((await post(`/api/videos/${v.id}/favorite`, { favorite: true })).status).toBe(200);
+    await until(() => onMini()?.resume_s === 40);
+    expect(onMini()!.view_count).toBe(1);
+    const nobody = "00000000-0000-4000-8000-000000000000";
+    expect((await post(`/api/videos/${nobody}/resume`, { resumeS: 4 })).status).toBe(404);
+    expect((await post(`/api/videos/${nobody}/view`)).status).toBe(404);
+  });
+
   test("a never-Shared Video (identified by its bytes) downloads to the mini's rel_path and takes the mini's data", async () => {
     const before = (await videos()).find((x) => x.title === "Открытие");
     const r = await post("/api/downloads/card", { videoId: before.id, source: "home", destDir: laptopRoot });
@@ -130,7 +145,9 @@ describe("a Copy downloaded from the Home Server", () => {
     });
     expect(isOnHome(now)).toBe(false); // the Home Server may still hold a twin (it is where Preferred Copy can stream from), but the Video is here
     expect(now.homeOnly).toBeUndefined();
-    expect(now).toMatchObject({ title: "Открытие", titleLatin: "Otkrytie", type: "concert", chapterCount: 1 });
+    expect(now).toMatchObject({ title: "Открытие", titleLatin: "Otkrytie", type: "concert", chapterCount: 1, resumeS: 40 });
+    expect(now.favoritedAt).not.toBeNull(); // #345: the star came along
+    expect(laptop.db.query("SELECT COUNT(*) n FROM home_me").get()).toEqual({ n: 0 });
     expect((await videos()).filter(isOnHome)).toHaveLength(1); // only the other one is still on the Home Server
     const ch = laptop.db.query("SELECT title, title_latin, song_id FROM video_chapters WHERE video_id = ?").all(now.id);
     expect(ch).toEqual([{ title: "Первая", title_latin: "Pervaya", song_id: null }]);

@@ -349,6 +349,9 @@ export function createHandler(s: Services) {
     return [...videos.map((v) => withHome(v, h.view, h.server)), ...h.view.homeOnly.map((e) => homeOnlyDto(e, h.server))];
   };
   const homeOnlyEntry = (req: Request, id: string) => homeViewFor(req)?.view.homeOnly.find((e) => e.row.id === id) ?? null;
+  /** A Video this Mac knows only from the Home Server, from the stored index: also while the Home Server is away. */
+  const homeKnown = (req: Request, id: string) =>
+    homeSync && !isTvRequest(req) ? (s.db.query("SELECT id, youtube_id, content_hash FROM home_video WHERE id = ?").get(id) as { id: string; youtube_id: string | null; content_hash: string | null } | null) : null;
   /** §2.3: `GET /api/home/index`, the body the Library Server answers Approved Macs. */
   const homeIndexResponse = (req: Request): Response => {
     const hashes = new Map((s.db.query("SELECT id, content_hash FROM video_full").all() as { id: string; content_hash: string | null }[]).map((r) => [r.id, r.content_hash]));
@@ -807,8 +810,12 @@ export function createHandler(s: Services) {
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/view$/))) {
           // One more view (spec 4.3): the Player posts it the first time playback starts on a Now playing visit.
-          if (recordView(s.db, m[1]!) === undefined) return json({ error: "no such video" }, 404);
-          return videoResponse(req, m[1]!);
+          if (recordView(s.db, m[1]!) !== undefined) return videoResponse(req, m[1]!);
+          // home-server-spec §6: a Video only the Home Server has is counted where it lives
+          if (!homeKnown(req, m[1]!)) return json({ error: "no such video" }, 404);
+          await homeSync!.countView(m[1]!);
+          const e = homeOnlyEntry(req, m[1]!);
+          return e ? json(homeOnlyDto(e, s.home?.status().server ?? null)) : json({ error: "the Home Server cannot be reached" }, 503);
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/resume$/))) {
           let body: { resumeS?: unknown; copyId?: unknown } = {};
@@ -817,10 +824,15 @@ export function createHandler(s: Services) {
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as typeof body; // null, [] or 3: the resumeS check below answers 400
           } catch {}
           if (typeof body.resumeS !== "number" || !Number.isFinite(body.resumeS) || body.resumeS < 0) return json({ error: "resumeS must be a number >= 0" }, 400);
-          const r = recordResume(s.db, m[1]!, body.resumeS, typeof body.copyId === "number" ? body.copyId : null);
-          if (!r) return json({ error: "no such video" }, 404);
-          homeSync?.wroteResume(m[1]!); // §6.3: a TV on this Mac's Library Server too
-          return json({ id: m[1]!, ...r });
+          const copyId = typeof body.copyId === "number" ? body.copyId : null;
+          const r = recordResume(s.db, m[1]!, body.resumeS, copyId);
+          if (r) {
+            homeSync?.wroteResume(m[1]!); // §6.3: a TV on this Mac's Library Server too
+            return json({ id: m[1]!, ...r });
+          }
+          const only = homeKnown(req, m[1]!);
+          if (!only) return json({ error: "no such video" }, 404);
+          return json({ id: m[1]!, ...homeSync!.resumeHomeOnly(only, body.resumeS, copyId) });
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/loop$/))) {
           let body: { loop?: unknown } = {};

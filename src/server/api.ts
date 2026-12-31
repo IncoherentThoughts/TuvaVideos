@@ -523,11 +523,14 @@ export function createHandler(s: Services) {
     if (p === "/api/studio/play") {
       const b = await readJson(req);
       if (!b || typeof b.studioTrackId !== "number") return json({ error: "studioTrackId is required" }, 400);
-      return reply(await s.studio.play(b.studioTrackId));
+      return reply(await s.studio.play(b.studioTrackId, typeof b.owner === "string" ? b.owner : undefined));
     }
     if (p === "/api/studio/pause") return reply(await s.studio.pause());
     if (p === "/api/studio/resume") return reply(await s.studio.resume());
-    if (p === "/api/studio/stop") return reply(await s.studio.stop());
+    if (p === "/api/studio/stop") {
+      const b = await readJson(req);
+      return reply(await s.studio.stop(typeof b?.owner === "string" ? b.owner : undefined));
+    }
     if (p === "/api/studio/seek") {
       const b = await readJson(req);
       if (!b || typeof b.position !== "number") return json({ error: "position (seconds) is required" }, 400);

@@ -138,10 +138,11 @@ export const api = {
   studio: (songId: string) => get<SongStudioDto>(`/api/songs/${encodeURIComponent(songId)}/studio`),
   studioSearch: (q: string) => get<{ results: DumpHitDto[] }>(`/api/studio/search?q=${encodeURIComponent(q)}`),
   studioState: () => get<StudioStateDto>("/api/studio/state"),
-  studioPlay: (studioTrackId: number) => post<StudioStateDto>("/api/studio/play", { studioTrackId }),
+  studioPlay: (studioTrackId: number, owner: string) => post<StudioStateDto>("/api/studio/play", { studioTrackId, owner }),
   studioPause: () => post<StudioStateDto>("/api/studio/pause"),
   studioResume: () => post<StudioStateDto>("/api/studio/resume"),
-  studioStop: () => post<StudioStateDto>("/api/studio/stop"),
+  // keepalive: a stop sent while the page unloads must still arrive
+  studioStop: (owner?: string) => fetch("/api/studio/stop", { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ owner }) }),
   studioSeek: (position: number) => post<StudioStateDto>("/api/studio/seek", { position }),
   studioLoop: (active: boolean) => post<StudioStateDto>("/api/studio/loop", { active }),
   matchTrack: (mirrorTrackId: string, persistentId: string) => post<{ id: number }>(`/api/tracks/${mirrorTrackId}/match`, { persistentId }),

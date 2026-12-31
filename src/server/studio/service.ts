@@ -22,7 +22,10 @@ export interface StudioOptions {
   loopPollMs?: number;
   /** After a play, a different or missing track in the poll is ignored this long (the player may not have caught up). */
   graceMs?: number;
-  /** false: no timer; the tests call `tick()`. */
+  /** A stop that Music.app did not take is retried after this long, doubling up to 30 s, until `retryForMs` is over. */
+  retryMs?: number;
+  retryForMs?: number;
+  /** false: no timer; the tests call `tick()` and `retryStop()`. */
   autoPoll?: boolean;
 }
 
@@ -35,6 +38,17 @@ interface Session {
   name: string;
   album: string;
   startedAt: number;
+  /** The Studio bar that asked for it; only that one's page unload stops it. */
+  owner?: string;
+}
+
+/** Tracks Studio started that may still be playing: a stop Music.app has not taken yet. */
+interface Owed {
+  ids: Set<string>;
+  until: number;
+  /** Before this, not seeing our track proves nothing: Music.app may not have caught up with the play. */
+  graceUntil: number;
+  delay: number;
 }
 
 export class Studio {
@@ -52,6 +66,17 @@ export class Studio {
   private loop = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private busy = 0;
+  /** Play, stop and the owed stop run one at a time, so nothing starts between a stop's look and its stop. */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** Stops so far: a play asked for before the latest one is cancelled. */
+  private stops = 0;
+  private pendingPlays = 0;
+  private claim: string | undefined;
+  private owed: Owed | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryMs: number;
+  private retryForMs: number;
+  private closed = false;
   private indexCache = new WeakMap<DumpFile, MatchIndex>();
 
   constructor(private db: Db, cfg: Config, opts: StudioOptions = {}) {
@@ -61,6 +86,8 @@ export class Studio {
     this.loopPollMs = opts.loopPollMs ?? 250;
     this.graceMs = opts.graceMs ?? 2500;
     this.autoPoll = opts.autoPoll ?? true;
+    this.retryMs = opts.retryMs ?? 1000;
+    this.retryForMs = opts.retryForMs ?? 5 * 60_000;
   }
 
   // ---- launch ----
@@ -73,6 +100,9 @@ export class Studio {
   }
 
   shutdown() {
+    this.closed = true;
+    this.owed = null;
+    this.scheduleRetry();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.bridge.close();
@@ -260,6 +290,7 @@ export class Studio {
   private fail(e: unknown): Result<never> {
     if (e instanceof BridgeRefused) {
       log("music bridge refused:", e.detail);
+      if (this.session) this.owe(this.session.persistentId, this.session.startedAt);
       this.end("refused", REFUSED_MESSAGE);
       return { ok: false, status: 502, error: REFUSED_MESSAGE, refused: true };
     }
@@ -279,36 +310,67 @@ export class Studio {
     return this.db.query("SELECT * FROM studio_track WHERE id = ?").get(id) as StudioRow | null;
   }
 
-  async play(studioTrackId: number): Promise<Result<StudioStateDto>> {
+  private serial<T>(f: () => Promise<T>): Promise<T> {
+    const r = this.queue.then(f);
+    this.queue = r.catch(() => {});
+    return r;
+  }
+
+  async play(studioTrackId: number, owner?: string): Promise<Result<StudioStateDto>> {
     let row = this.rowFor(studioTrackId);
     if (!row) return bad("no such Studio track", 404);
-    this.busy++;
+    const at = this.stops;
+    const cancelled = () => this.stops !== at;
+    this.pendingPlays++;
+    this.claim = owner;
     try {
-      let r = await this.bridge.play(row.persistent_id);
-      if (!r.found) {
+      let r = await this.start(row, owner, cancelled);
+      if (r === "missing") {
         // Stale persistent id (library rebuilt, spec 7.3): re-dump, re-match that Track, try the new id once.
+        // Outside the queue: the dump is slow and a stop must not wait for it.
         log(`studio: persistent id ${row.persistent_id} not in Music.app; re-dumping`);
         const file = await this.dump.refresh(true);
         if (row.mirror_track_id) rematchTrack(this.db, file.tracks, row.mirror_track_id);
         const again = this.rowFor(studioTrackId) ?? (row.mirror_track_id ? ((this.db.query("SELECT * FROM studio_track WHERE mirror_track_id = ?").get(row.mirror_track_id) as StudioRow | null) ?? null) : null);
         if (!again || again.persistent_id === row.persistent_id) return { ok: false, status: 404, error: "that track is no longer in the Music.app library" };
         row = again;
-        r = await this.bridge.play(row.persistent_id);
-        if (!r.found) return { ok: false, status: 404, error: "that track is no longer in the Music.app library" };
+        r = await this.start(row, owner, cancelled);
+        if (r === "missing") return { ok: false, status: 404, error: "that track is no longer in the Music.app library" };
       }
-      const d = this.dump.byId(row.persistent_id);
-      this.session = { studioTrackId: row.id, songId: row.song_id, persistentId: row.persistent_id, name: d?.name ?? "", album: d?.album ?? "", startedAt: Date.now() };
-      this.ended = null;
-      this.refusedMsg = null;
-      this.record(r);
-      this.db.query("INSERT INTO studio_last (song_id, studio_track_id) VALUES (?, ?) ON CONFLICT(song_id) DO UPDATE SET studio_track_id = excluded.studio_track_id").run(row.song_id, row.id);
-      this.schedule();
       return ok(this.state());
     } catch (e) {
       return this.fail(e);
     } finally {
-      this.busy--;
+      this.pendingPlays--;
     }
+  }
+
+  /** Hands one track to Music.app and takes up the session, unless a stop came after the play was asked for. */
+  private start(row: StudioRow, owner: string | undefined, cancelled: () => boolean): Promise<"done" | "missing"> {
+    return this.serial(async () => {
+      if (cancelled()) return "done";
+      this.busy++;
+      try {
+        const r = await this.bridge.play(row.persistent_id);
+        if (!r.found) return "missing";
+        const d = this.dump.byId(row.persistent_id);
+        this.session = { studioTrackId: row.id, songId: row.song_id, persistentId: row.persistent_id, name: d?.name ?? "", album: d?.album ?? "", startedAt: Date.now(), owner };
+        this.ended = null;
+        this.refusedMsg = null;
+        this.owed = null; // Music.app holds the new track now
+        this.scheduleRetry();
+        this.record(r);
+        this.db.query("INSERT INTO studio_last (song_id, studio_track_id) VALUES (?, ?) ON CONFLICT(song_id) DO UPDATE SET studio_track_id = excluded.studio_track_id").run(row.song_id, row.id);
+        this.schedule();
+        return "done";
+      } catch (e) {
+        // a play that timed out can still start once Music.app answers again
+        if (e instanceof BridgeRefused) this.owe(row.persistent_id);
+        throw e;
+      } finally {
+        this.busy--;
+      }
+    });
   }
 
   private record(s: PlayerState) {
@@ -340,22 +402,67 @@ export class Studio {
     return this.cmd(() => this.bridge.seek(clampStudioSeek(position, this.last?.duration ?? null)));
   }
 
-  /** `t` / Esc: stop Music.app (only if our track is still the one it holds) and end. Always ends, even when Music.app refuses. */
-  async stop(): Promise<Result<StudioStateDto>> {
-    const s = this.session;
-    if (!s) return ok(this.state());
-    this.busy++;
-    try {
-      const now = await this.bridge.state().catch(() => null);
-      if (!now || now.persistentId === s.persistentId) await this.bridge.stop();
-      this.end("stop");
-      return ok(this.state());
-    } catch (e) {
-      const r = this.fail(e);
-      return r;
-    } finally {
-      this.busy--;
-    }
+  /**
+   * `t` / Esc: stop Music.app (only if our track is still the one it holds) and end; a play still in flight is cancelled
+   * or stopped right after. `owner` is a page unloading: it stops only what its own Studio bar asked for. Always ends,
+   * even when Music.app refuses; the stop is then owed and retried.
+   */
+  async stop(owner?: string): Promise<Result<StudioStateDto>> {
+    if (owner !== undefined && owner !== (this.pendingPlays ? this.claim : this.session?.owner)) return ok(this.state());
+    this.stops++;
+    return this.serial(async () => {
+      const s = this.session;
+      if (!s) return ok(this.state());
+      this.busy++;
+      try {
+        // if Music.app cannot be read, nothing is stopped blind (it may hold the user's own music): the stop is owed
+        const now = await this.bridge.state();
+        if (now.persistentId === s.persistentId) await this.bridge.stop();
+        else if (Date.now() - s.startedAt < this.graceMs) this.owe(s.persistentId, s.startedAt);
+        this.end("stop");
+        return ok(this.state());
+      } catch (e) {
+        return this.fail(e);
+      } finally {
+        this.busy--;
+      }
+    });
+  }
+
+  private owe(persistentId: string, startedAt = Date.now()) {
+    if (this.closed) return;
+    const ids = new Set(this.owed?.ids).add(persistentId);
+    this.owed = { ids, until: Date.now() + this.retryForMs, graceUntil: Math.max(this.owed?.graceUntil ?? 0, startedAt + this.graceMs), delay: this.retryMs };
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    if (!this.autoPoll || !this.owed) return;
+    this.retryTimer = setTimeout(() => void this.retryStop().catch((e) => log("studio: owed stop failed:", e)), this.owed.delay);
+    this.retryTimer.unref?.();
+  }
+
+  /** One try at an owed stop. Given up after `retryForMs`, or once Music.app answers and holds nothing of ours. */
+  retryStop(): Promise<void> {
+    return this.serial(async () => {
+      const o = this.owed;
+      if (!o) return;
+      try {
+        const now = await this.bridge.state();
+        const ours = now.state !== "stopped" && now.persistentId !== null && o.ids.has(now.persistentId);
+        if (ours) await this.bridge.stop();
+        if (this.owed === o && (ours || Date.now() >= o.graceUntil)) this.owed = null;
+      } catch (e) {
+        if (!(e instanceof BridgeRefused)) throw e;
+      }
+      if (this.owed === o) {
+        if (Date.now() >= o.until) this.owed = null;
+        else o.delay = Math.min(o.delay * 2, 30_000);
+      }
+      this.scheduleRetry();
+    });
   }
 
   /** Poll rate: 4 Hz while the UI has an A-B loop running on the track, else 1 Hz. */

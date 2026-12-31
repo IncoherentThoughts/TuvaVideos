@@ -13,7 +13,7 @@ import { openDb, type Db } from "../src/server/db";
 import { runArchiveFollowUps } from "../src/server/localCopy/followUps";
 import { BridgeRefused, ResidentBridge, type Bridge, type PlayerState, type PlayResult } from "../src/server/studio/bridge";
 import { DumpCache, dumpRows, type DumpTrack } from "../src/server/studio/dump";
-import { applyMatches, buildIndex, matchTrack, normalize, rematchTrack, type MirrorTrackInput } from "../src/server/studio/match";
+import { applyMatches, buildIndex, carryIds, matchTrack, normalize, refreshDump, rematchTrack, type MirrorTrackInput } from "../src/server/studio/match";
 import { keyAction } from "../src/shared/keymap";
 import { LatestRequest, studioRoute } from "../src/shared/studio";
 import { Studio } from "../src/server/studio/service";
@@ -661,6 +661,45 @@ describe("Music refuses, or rebuilds its library (#353)", () => {
     expect((await r.studio.play(s1.id)).ok).toBe(true);
     expect((await r.studio.songStudio(S(3))).tracks[0]).toMatchObject({ persistentId: "NT3", state: "suggested" });
     expect((await r.studio.songStudio(S(1))).tracks.find((t) => t.id === local)).toMatchObject({ persistentId: "T8", state: "missing" });
+  });
+});
+
+describe("a rebuild's awkward reads (#353)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuva-studio-353b-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const twin = (persistentId: string): DumpTrack => ({ ...DUMP.find((t) => t.persistentId === "T1")!, persistentId });
+  const add = (db: Db, song: string, track: string | null, id: string, suggested: number) =>
+    db.query("INSERT INTO studio_track (song_id, mirror_track_id, persistent_id, suggested, added_at) VALUES (?, ?, ?, ?, '')").run(song, track, id, suggested);
+  const held = (db: Db) => rowsOf(db).map((r) => [r.song_id, r.persistent_id]);
+
+  test("identical recordings are paired off; too few new ids never list one twice in a Song through a guess", () => {
+    const db = openDb(":memory:", MIGRATIONS);
+    seed(db);
+    add(db, S(1), null, "O1", 0);
+    add(db, S(1), "M1", "O2", 1);
+    carryIds(db, [twin("O1"), twin("O2")], [twin("N1"), twin("N2")]);
+    expect(held(db)).toEqual([[S(1), "N1"], [S(1), "N2"]]);
+    carryIds(db, [twin("N1"), twin("N2")], [twin("P1")]);
+    expect(rowsOf(db).map((r) => [r.mirror_track_id, r.persistent_id])).toEqual([[null, "P1"]]); // the hand-made one stays
+    db.close();
+  });
+
+  test("an empty read does not replace a saved library, so the ids still carry at the next one", async () => {
+    const db = openDb(":memory:", MIGRATIONS);
+    seed(db);
+    let tracks = DUMP;
+    const dump = new DumpCache(join(dir, "d.json"), async () => tracks);
+    await dump.refresh();
+    applyMatches(db, DUMP);
+    const rows = rowsOf(db);
+    tracks = [];
+    expect((await refreshDump(db, dump, true)).tracks).toHaveLength(DUMP.length);
+    expect(rowsOf(db)).toEqual(rows);
+    tracks = DUMP.map((t) => ({ ...t, persistentId: `N${t.persistentId}` }));
+    await refreshDump(db, dump, true);
+    expect(rowsOf(db).map((r) => r.persistent_id)).toEqual(rows.map((r) => `N${r.persistent_id}`));
+    expect((await new DumpCache(join(dir, "none.json"), async () => []).get()).tracks).toEqual([]);
+    db.close();
   });
 });
 

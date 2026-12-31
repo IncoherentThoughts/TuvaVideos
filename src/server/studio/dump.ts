@@ -140,6 +140,14 @@ export class DumpCache {
       const t0 = performance.now();
       try {
         const tracks = await this.reader();
+        // A library still loading after a rebuild answers empty. Keep the saved read: it alone says what the old ids were.
+        const saved = this.peek();
+        if (!tracks.length && saved?.tracks.length) {
+          this.lastRefreshAt = Date.now();
+          this.failure = null;
+          log("studio dump: Music.app answered with no tracks; keeping the saved read");
+          return saved;
+        }
         const f: DumpFile = { takenAt: new Date().toISOString(), ms: Math.round(performance.now() - t0), tracks };
         mkdirSync(dirname(this.path), { recursive: true });
         const tmp = `${this.path}.tmp`;

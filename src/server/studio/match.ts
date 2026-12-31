@@ -296,7 +296,9 @@ const recordingKey = (t: DumpTrack) => JSON.stringify([t.name, t.album, t.artist
 
 /**
  * A rebuilt library gives every track a new persistent id. A recording whose id left the dump and that is in the new one
- * under a new id (same tags and length) keeps its Studio tracks, hand-made ones included, and its rejections.
+ * under a new id (same tags and length) keeps its Studio tracks, hand-made ones included, and its rejections. Identical
+ * recordings are paired off; with fewer new ids than old ones the last is shared, and a Suggested row that would then
+ * repeat one in its Song goes.
  */
 export function carryIds(db: Db, before: readonly DumpTrack[], after: readonly DumpTrack[]) {
   const had = new Set(before.map((t) => t.persistentId));
@@ -304,14 +306,28 @@ export function carryIds(db: Db, before: readonly DumpTrack[], after: readonly D
   const added = new Map<string, DumpTrack[]>();
   for (const t of after) if (!had.has(t.persistentId)) (added.get(recordingKey(t)) ?? added.set(recordingKey(t), []).get(recordingKey(t))!).push(t);
   if (!added.size) return;
-  const move = db.query("UPDATE studio_track SET persistent_id = ? WHERE persistent_id = ?");
+  const rowsAt = db.query("SELECT * FROM studio_track WHERE persistent_id = ?");
+  const listed = db.query("SELECT * FROM studio_track WHERE song_id = ? AND persistent_id = ?");
+  const move = db.query("UPDATE studio_track SET persistent_id = ? WHERE id = ?");
   const reject = db.query("INSERT OR IGNORE INTO studio_rejection (mirror_track_id, persistent_id) SELECT mirror_track_id, ? FROM studio_rejection WHERE persistent_id = ?");
+  const taken = new Set<string>();
   db.exec("BEGIN");
   try {
     for (const t of before) {
       const twins = has.has(t.persistentId) ? undefined : added.get(recordingKey(t));
       if (!twins) continue;
-      move.run((twins.find((x) => x.cloudStatus === t.cloudStatus) ?? twins[0]!).persistentId, t.persistentId);
+      const free = twins.filter((x) => !taken.has(x.persistentId));
+      const to = (free.find((x) => x.cloudStatus === t.cloudStatus) ?? free[0] ?? twins[twins.length - 1]!).persistentId;
+      taken.add(to);
+      for (const row of rowsAt.all(t.persistentId) as StudioRow[]) {
+        const other = listed.get(row.song_id, to) as StudioRow | null;
+        if (other && row.suggested) {
+          deleteStudioRow(db, row.id, other.id);
+          continue;
+        }
+        if (other?.suggested) deleteStudioRow(db, other.id, row.id);
+        move.run(to, row.id);
+      }
       for (const x of twins) reject.run(x.persistentId, t.persistentId);
     }
     db.exec("COMMIT");

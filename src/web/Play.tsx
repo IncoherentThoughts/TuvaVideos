@@ -455,7 +455,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, entry: addressEntry, sc
     />
   );
 
-  if (v === undefined) return <div class="np"><p class="muted">Loading…</p></div>;
+  if (v === undefined || (v && waiting)) return <div class="np"><p class="muted">Loading…</p></div>;
   if (v === null || v.id !== videoId) {
     return (
       <div class="np">
@@ -476,7 +476,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, entry: addressEntry, sc
   return (
     <div class="np">
       <div class="np-main">
-        {notHere ? <NotHerePanel video={v} /> : waiting ? <p class="muted">Loading…</p> : <Player key={playerKey} video={v} playlist={playlist} entry={entry} onPlaylistNext={playlistNext} onPlaylistPrev={playlistPrev} onPlaylistShuffle={playlistShuffle} onPlaylistRepeat={playlistRepeat} onPlaylistEnded={() => { const pl = loadPlaylist(); if (pl) setEnded(markEnded(pl, playlistStarts())); }} onPlaylistPanelToggle={() => setPlOpen(!plOpen && !!loadPlaylist())} playlistPanelOpen={plOpen} onPlaylistWiden={() => { const pl = loadPlaylist(); if (pl) updatePlaylist(widenToVideo(pl)); }} startT={t ?? opened.current.at} chapters={marks} onStep={onStep} onChapterLoop={setLoopId} onAddChapter={gate === "enabled" ? (at) => void addChapter(at) : undefined} onTime={onTime} ctl={ctl} studioSongs={() => studioSongs.current} stateOpen={stateOpen} onVideo={setV} onStateToggle={() => (setAudioOpen(false), setStateOpen((on) => !on))} stateHost={drawer ? undefined : stateHost} onLyricsToggle={toggleLyrics} audioOpen={audioOpen} onAudioToggle={toggleAudio} audioSettings={audio} />}
+        {notHere ? <NotHerePanel video={v} /> : <Player key={playerKey} video={v} playlist={playlist} entry={entry} onPlaylistNext={playlistNext} onPlaylistPrev={playlistPrev} onPlaylistShuffle={playlistShuffle} onPlaylistRepeat={playlistRepeat} onPlaylistEnded={() => { const pl = loadPlaylist(); if (pl) setEnded(markEnded(pl, playlistStarts())); }} onPlaylistPanelToggle={() => setPlOpen(!plOpen && !!loadPlaylist())} playlistPanelOpen={plOpen} onPlaylistWiden={() => { const pl = loadPlaylist(); if (pl) updatePlaylist(widenToVideo(pl)); }} startT={t ?? opened.current.at} chapters={marks} onStep={onStep} onChapterLoop={setLoopId} onAddChapter={gate === "enabled" ? (at) => void addChapter(at) : undefined} onTime={onTime} ctl={ctl} studioSongs={() => studioSongs.current} stateOpen={stateOpen} onVideo={setV} onStateToggle={() => (setAudioOpen(false), setStateOpen((on) => !on))} stateHost={drawer ? undefined : stateHost} onLyricsToggle={toggleLyrics} audioOpen={audioOpen} onAudioToggle={toggleAudio} audioSettings={audio} />}
         <div class="np-head">
           <div class="np-titlerow">
             <div class="np-titles">

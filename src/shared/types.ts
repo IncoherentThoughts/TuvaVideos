@@ -139,6 +139,8 @@ export interface VideoDto {
   homeCopies?: CopyDto[];
   /** A `home_video` row: a Video only the Home Server has, shown read-only with its titles, Type and Chapters. */
   homeOnly?: boolean;
+  /** The connected Home Server has it, on a drive that is not connected (its name; §2.2): not playable from there. */
+  homeDriveAway?: string;
 }
 
 // ---- the Home Server (docs/home-server-spec.md §4.1, §5.1) ----

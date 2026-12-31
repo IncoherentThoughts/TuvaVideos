@@ -15,7 +15,7 @@ import { answerHomeApproval, homeApprovals, type HomeServerTarget } from "./home
 import type { HomeServer, HomeView } from "./homeServer";
 import { HomeSync } from "./homeSync";
 import { createMeRoutes } from "./meRoutes";
-import { homeIndexBody, homeIndexEtag, homeOnlyChapters, homeOnlyDto, homeOnlySearch, localIdentities, withHome } from "./homeVideos";
+import { homeIndexBody, homeIndexEtag, homeOnlyChapters, homeAwayDto, homeOnlyDto, homeOnlySearch, localIdentities, withHome } from "./homeVideos";
 import { computerName } from "./libraryServerHealth";
 import type { HomeIndexChapter } from "../shared/homeIndex";
 import type { ServeOnLaunch } from "./serveOnLaunch";
@@ -339,7 +339,7 @@ export function createHandler(s: Services) {
   const homeViewFor = (req: Request): { view: HomeView; server: string | null } | null => {
     if (!s.home || isTvRequest(req)) return null;
     const view = s.home.view(localIdentities(s.db));
-    return view.matched.size || view.homeOnly.length ? { view, server: s.home.status().server } : null;
+    return view.matched.size || view.homeOnly.length || view.away?.matched.size || view.away?.homeOnly.length ? { view, server: s.home.status().server } : null;
   };
   /** The grid's list: this Mac's Videos, marked On the Home Server where they are, then the `home_video` rows. */
   const gridVideos = (req: Request) => {
@@ -348,7 +348,13 @@ export function createHandler(s: Services) {
     if (!h) return videos;
     return [...videos.map((v) => withHome(v, h.view, h.server)), ...h.view.homeOnly.map((e) => homeOnlyDto(e, h.server))];
   };
-  const homeOnlyEntry = (req: Request, id: string) => homeViewFor(req)?.view.homeOnly.find((e) => e.row.id === id) ?? null;
+  // one `home_video` row by id, also while the Home Server's drive is away: an open Player still writes its Resume
+  const homeOnlyEntry = (req: Request, id: string) => {
+    const view = homeViewFor(req)?.view;
+    return view?.homeOnly.find((e) => e.row.id === id) ?? view?.away?.homeOnly.find((e) => e.row.id === id) ?? null;
+  };
+  const homeOnlyVideo = (req: Request, e: HomeView["homeOnly"][number]) =>
+    (homeViewFor(req)?.view.homeOnly.some((x) => x.row.id === e.row.id) ? homeOnlyDto : homeAwayDto)(e, s.home?.status().server ?? null);
   /** A Video this Mac knows only from the Home Server, from the stored index: also while the Home Server is away. */
   const homeKnown = (req: Request, id: string) =>
     homeSync && !isTvRequest(req) ? (s.db.query("SELECT id, youtube_id, content_hash FROM home_video WHERE id = ?").get(id) as { id: string; youtube_id: string | null; content_hash: string | null } | null) : null;
@@ -594,7 +600,7 @@ export function createHandler(s: Services) {
         if (p === "/api/shelved/unseen") return json(unseenShelvedVideos(s.db));
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})$/))) {
           const e = s.db.query("SELECT 1 FROM video_full WHERE id = ?").get(m[1]!) ? null : homeOnlyEntry(req, m[1]!);
-          return e ? json(homeOnlyDto(e, s.home?.status().server ?? null)) : videoResponse(req, m[1]!);
+          return e ? json(homeOnlyVideo(req, e)) : videoResponse(req, m[1]!);
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/chapters$/))) {
           const list = listChapters(s.db, m[1]!);
@@ -815,7 +821,7 @@ export function createHandler(s: Services) {
           if (!homeKnown(req, m[1]!)) return json({ error: "no such video" }, 404);
           await homeSync!.countView(m[1]!);
           const e = homeOnlyEntry(req, m[1]!);
-          return e ? json(homeOnlyDto(e, s.home?.status().server ?? null)) : json({ error: "the Home Server cannot be reached" }, 503);
+          return e ? json(homeOnlyVideo(req, e)) : json({ error: "the Home Server cannot be reached" }, 503);
         }
         if ((m = p.match(/^\/api\/videos\/([0-9a-fA-F-]{36})\/resume$/))) {
           let body: { resumeS?: unknown; copyId?: unknown } = {};

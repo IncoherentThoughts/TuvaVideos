@@ -6,9 +6,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { HomeStatusDto, HomeSyncDto, HomeTestDto } from "../shared/types";
 import { homeLabel } from "../shared/homeIndex";
 import { api, apiError, HOME_PING_EVENT, favoritesChanged, loadVideos } from "./data";
+import { useDismiss } from "./dismiss";
 
 /** What the grid shows depends on these: a change reloads the Videos. */
-const gridKey = (s: HomeStatusDto | null) => (s ? `${s.connected}|${s.index?.at ?? ""}|${s.base ?? ""}` : "");
+const gridKey = (s: HomeStatusDto | null) => (s ? `${s.connected}|${s.drive ?? ""}|${s.index?.at ?? ""}|${s.base ?? ""}` : "");
 
 export function testText(t: HomeTestDto): string {
   if (!t.ok) return t.error;
@@ -27,6 +28,8 @@ export function HomeServer() {
   const [ask, setAsk] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const asked = useRef("");
+  const box = useRef<HTMLSpanElement>(null);
+  useDismiss(open, box, () => setOpen(false));
 
   const take = (next: HomeStatusDto | null) => {
     setS(next);
@@ -106,7 +109,7 @@ export function HomeServer() {
       (r) => `Saved ${r.exported} Favorites to ${r.path}; they replaced the Home Server's (its earlier ones are in ${(r.replaced as { backup: string }).backup} there)`,
     );
   return (
-    <span class="home-status">
+    <span class="home-status" ref={box}>
       <button class={`btn${s.configured || s.self ? "" : " dim"}`} aria-haspopup="menu" aria-expanded={open} title={s.error ?? (s.configured ? s.base ?? undefined : "Set this Mac's Home Server")} onClick={() => setOpen(!open)}>
         {(s.configured || s.self) && <span class={`dot${s.connected || s.self ? " on" : ""}`} />}
         {label}

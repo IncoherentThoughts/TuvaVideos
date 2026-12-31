@@ -31,6 +31,7 @@ import { api, apiError, currentVideos, replaceVideo } from "./data";
 import { holdSortKeys } from "./sortHold";
 import type { Playlist } from "../shared/playlist";
 import { ENDED_LABEL, openAt, reachedEnd, repeatIcon, resumeAllowed, seekWidens, type EntryRange, type Move } from "../shared/playlistPlayer";
+import { homeDriveMessage } from "../shared/presence";
 
 export type { ChapterMark } from "./Timeline";
 
@@ -855,7 +856,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
               <p>
                 {phase === "failed"
                   ? "Every Copy of this Video failed to play."
-                  : "No Copy of this Video is on a mounted drive right now. Plug the drive in and playback continues by itself."}{" "}
+                  : video.homeDriveAway
+                    ? `No Copy of this Video on this Mac is on a mounted drive. ${homeDriveMessage(video.homeDriveAway)}`
+                    : "No Copy of this Video is on a mounted drive right now. Plug the drive in and playback continues by itself."}{" "}
                 Your place, <span class="mono">{fmtClock(ps.hold)}</span>, is kept.
               </p>
             </div>

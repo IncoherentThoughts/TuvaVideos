@@ -58,9 +58,11 @@ export interface HomeView {
   matched: Map<string, HomeCopyRow[]>;
   /** Home Server Videos this Mac does not know, with their usable Copies (none hidden: they have at least one). */
   homeOnly: { row: HomeVideoRow; copies: HomeCopyRow[]; chapters: HomeIndexChapter[] }[];
+  /** The same two, for Videos whose every Copy there is on a drive that is not connected (§2.2): they do not play. */
+  away?: { matched: Set<string>; homeOnly: HomeView["homeOnly"] };
 }
 
-const EMPTY_VIEW: HomeView = { matched: new Map(), homeOnly: [] };
+const EMPTY_VIEW: HomeView = { matched: new Map(), homeOnly: [], away: { matched: new Set(), homeOnly: [] } };
 
 /** Pure: an index answer, checked enough to store (unknown shapes are refused, not half-stored). */
 export function parseHomeIndex(body: unknown): HomeIndexDto | null {
@@ -98,12 +100,15 @@ export function storeHomeIndex(db: Db, index: HomeIndexDto, local: readonly Iden
 /**
  * The grid's view of the stored index against this Mac's Videos now (pure over the rows). Matching runs again here, so
  * a Video that arrived on this Mac since the fetch takes its Home Server twin's place; Copies whose Root is not mounted
- * on the Home Server do not count (§2.2: Unmounted there, not On the Home Server).
+ * on the Home Server do not count (§2.2: Unmounted there, not On the Home Server), and none does when its health says
+ * no drive is connected (`driveAway`), whatever the stored index says.
  */
-export function homeView(local: readonly Identity[], copies: readonly HomeCopyRow[], homeVideos: readonly HomeVideoRow[]): HomeView {
+export function homeView(local: readonly Identity[], copies: readonly HomeCopyRow[], homeVideos: readonly HomeVideoRow[], driveAway = false): HomeView {
   const byRemote = new Map<string, HomeCopyRow[]>();
+  const stored = new Map<string, HomeCopyRow[]>();
   for (const c of copies) {
-    if (!c.available) continue;
+    stored.set(c.video_id, [...(stored.get(c.video_id) ?? []), c]);
+    if (!c.available || driveAway) continue;
     const arr = byRemote.get(c.video_id);
     if (arr) arr.push(c);
     else byRemote.set(c.video_id, [c]);
@@ -113,22 +118,25 @@ export function homeView(local: readonly Identity[], copies: readonly HomeCopyRo
   for (const c of copies) if (!seen.has(c.video_id)) (seen.add(c.video_id), remote.push({ id: c.video_id, youtubeId: c.youtube_id, contentHash: c.content_hash }));
   const m = matchHome(local, remote);
   const matched = new Map<string, HomeCopyRow[]>();
+  const away: NonNullable<HomeView["away"]> = { matched: new Set(), homeOnly: [] };
   for (const [rid, lid] of m) {
     const cs = byRemote.get(rid);
     if (cs?.length) matched.set(lid, cs);
+    else if (stored.has(rid)) away.matched.add(lid);
   }
   const homeOnly: HomeView["homeOnly"] = [];
   for (const row of homeVideos) {
     if (m.has(row.id)) continue;
-    const cs = byRemote.get(row.id);
+    const usable = byRemote.get(row.id);
+    const cs = usable ?? stored.get(row.id);
     if (!cs?.length) continue;
     let chapters: HomeIndexChapter[] = [];
     try {
       chapters = JSON.parse(row.chapters) as HomeIndexChapter[];
     } catch {}
-    homeOnly.push({ row, copies: cs, chapters });
+    (usable ? homeOnly : away.homeOnly).push({ row, copies: cs, chapters });
   }
-  return { matched, homeOnly };
+  return { matched, homeOnly, away };
 }
 
 interface Check {
@@ -142,7 +150,9 @@ interface Check {
 
 export class HomeServer {
   private check: Check | null = null;
-  private inflight: Promise<HomeStatusDto> | null = null;
+  private inflight: { generation: number; run: Promise<HomeStatusDto> } | null = null;
+  /** Counts the targets: a check begun for an earlier one is neither stored nor answered. */
+  private generation = 0;
 
   constructor(
     private deps: {
@@ -226,6 +236,7 @@ export class HomeServer {
 
   /** Drop the stored index and connection state (another Home Server, none, or this Mac itself). */
   forget(): void {
+    this.generation++;
     this.check = null;
     this.deps.db.transaction(() => {
       this.deps.db.query("DELETE FROM home_copy").run();
@@ -254,7 +265,18 @@ export class HomeServer {
    * (window focus) health is asked again only after 60 s and the index only after 10 minutes. Never on a timer.
    */
   refresh(o: { force?: boolean; health?: boolean } = {}): Promise<HomeStatusDto> {
-    return (this.inflight ??= this.doRefresh(!!o.force, !!o.health).finally(() => (this.inflight = null)));
+    const generation = this.generation;
+    if (this.inflight?.generation !== generation) {
+      const run: Promise<HomeStatusDto> = this.doRefresh(!!o.force, !!o.health).finally(() => {
+        if (this.inflight?.run === run) this.inflight = null;
+      });
+      this.inflight = { generation, run };
+    }
+    return this.inflight.run.then((s) => {
+      if (generation === this.generation) return s;
+      // the address changed under it: answer for the one set now, asking it unless that was already done
+      return this.check && this.inflight?.generation !== this.generation ? this.status() : this.refresh(o);
+    });
   }
 
   /**
@@ -270,27 +292,35 @@ export class HomeServer {
     const base = this.base();
     if (!base) return this.status();
     const now = this.now();
+    const generation = this.generation;
+    const drive = this.check?.drive ?? null;
     const at = Date.parse(getKey(this.deps.db, "home_index_at") ?? "");
     const indexStale = force || !Number.isFinite(at) || now - at >= HOME_INDEX_STALE_MS || !this.check?.ok;
     const healthStale = force || health || !this.check || now - this.check.at >= HOME_HEALTH_STALE_MS;
     if (healthStale) {
       const t = await this.test(base);
+      if (generation !== this.generation) return this.status();
       this.check = t.ok ? { at: now, ok: true, server: t.name, version: t.version, drive: t.drive, error: null } : { at: now, ok: false, server: this.check?.server ?? null, version: null, drive: null, error: t.error };
     }
-    if (this.check?.ok && indexStale) await this.fetchIndex(base, now);
+    // a drive gone or back changes which of its Copies are available (§2.2): the index is fetched for that too
+    const driveChanged = drive != null && this.check?.drive !== drive;
+    if (this.check?.ok && (indexStale || driveChanged)) await this.fetchIndex(base, now);
     return this.status();
   }
 
   private async fetchIndex(base: string, now: number): Promise<void> {
     const etag = getKey(this.deps.db, "home_index_etag");
+    const generation = this.generation;
     try {
       const r = await this.fetch(`${base}/api/home/index`, { headers: etag ? { "if-none-match": etag } : {} }, INDEX_TIMEOUT_MS);
+      if (generation !== this.generation) return;
       if (r.status === 304) return setKey(this.deps.db, "home_index_at", new Date(now).toISOString());
       if (r.status === 403) {
         this.check = { at: now, ok: false, server: this.check?.server ?? null, version: null, drive: null, error: "The Home Server does not know this Mac yet (Tailscale with the same user, or Allow on it)" };
         return;
       }
       const index = r.ok ? parseHomeIndex(await r.json()) : null;
+      if (generation !== this.generation) return;
       if (!index) {
         this.check = { at: now, ok: false, server: this.check?.server ?? null, version: null, drive: null, error: `The home index did not come (${r.status})` };
         return;
@@ -301,6 +331,7 @@ export class HomeServer {
       setKey(this.deps.db, "home_index_server", index.server);
       log(`Home Server ${index.server}: ${n.videos} Videos, ${n.copies} Copies, ${n.homeOnly} not on this Mac`);
     } catch {
+      if (generation !== this.generation) return;
       this.check = { at: now, ok: false, server: this.check?.server ?? null, version: null, drive: null, error: "The home index did not come (no answer)" };
     }
   }
@@ -312,7 +343,7 @@ export class HomeServer {
     if (!copies.length) return EMPTY_VIEW;
     // §6: with the Home Server's Resume and Favorite of its own Videos (`home_me`)
     const rows = this.deps.db.query("SELECT h.*, m.favorited_at AS me_favorited_at, m.resume_s AS me_resume_s FROM home_video h LEFT JOIN home_me m ON m.video_id = h.id").all() as HomeVideoRow[];
-    return homeView(local, copies, rows);
+    return homeView(local, copies, rows, this.check.drive === "unmounted");
   }
 }
 

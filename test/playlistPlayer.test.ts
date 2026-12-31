@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { BINDINGS } from "../src/shared/keyguide";
 import { keyAction, dispatchKey, isRepeatable } from "../src/shared/keymap";
+import { seekLanding } from "../src/shared/playerMath";
 import { current, cycleRepeat, startPlaylist, type Entry, type Playlist } from "../src/shared/playlist";
 import {
-  entryRange, libraryPlaylist, nextEntry, openAt, playlistFor, prevEntry, reachedEnd, repeatIcon, resumeAllowed, seekWidens, toggleShuffle,
+  EntryEnd, entryRange, libraryPlaylist, nextEntry, openAt, playlistFor, prevEntry, reachedEnd, repeatIcon, resumeAllowed, seekWidens, toggleShuffle,
 } from "../src/shared/playlistPlayer";
 
 const videos = (...ids: number[]): Entry[] => ids.map((n) => ({ videoId: String(n) }));
@@ -171,4 +172,47 @@ describe("README key table", () => {
     const table = readme.slice(readme.indexOf("## Player keys"), readme.indexOf("## One-off commands"));
     for (const [keys] of BINDINGS) for (const k of keys) expect(table).toContain(`\`${k}\``);
   });
+});
+
+describe("one end, handled once each time it is reached", () => {
+  const video = { start: 0, end: null }, chapter = { start: 10, end: 20 }, last = { start: 40, end: 60 };
+  test("a Video Entry's end again after a seek back", () => {
+    const e = new EntryEnd();
+    expect(e.chapter(video, 60)).toBe(false); // only a Chapter Entry ends before `ended`
+    expect(e.video(60)).toBe(true);
+    e.moved();
+    expect(e.video(60)).toBe(true);
+  });
+  test("a Chapter Entry: not again while playing on, the Video's end is another one", () => {
+    const e = new EntryEnd();
+    expect(e.chapter(chapter, 19.9)).toBe(false);
+    expect(e.chapter(chapter, 20.01)).toBe(true);
+    expect(e.chapter(chapter, 20.06)).toBe(false);
+    expect(e.video(60)).toBe(true);
+    e.moved();
+    expect(e.chapter(chapter, 20.01)).toBe(true);
+  });
+  test("a Chapter Entry that ends at the Video's end is handled once, by whichever sees it first", () => {
+    const e = new EntryEnd();
+    expect(e.chapter(last, 60)).toBe(true);
+    expect(e.video(60.02)).toBe(false);
+    e.moved();
+    expect(e.video(60)).toBe(true);
+    expect(e.chapter(last, 60)).toBe(false);
+  });
+});
+
+describe("a seek widens by where it lands", () => {
+  const range = { start: 10, end: 20 }, keyframes = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
+  const widens = (t: number, k: number[] | null, from?: number) => seekWidens(range, seekLanding(t, 60, k, from));
+  test("asked for inside, snapped past the end", () => {
+    expect(widens(19.4, keyframes, 14.4)).toBe(true);
+    expect(widens(19.4, keyframes)).toBe(true);
+    expect(widens(19.4, null)).toBe(false); // keyframes not here yet: the seek is exact
+  });
+  test("asked for past the end, snapped back inside", () => {
+    expect(widens(20.5, [0, 18, 25])).toBe(false);
+    expect(widens(20.5, null)).toBe(true);
+  });
+  test("lands inside", () => expect(widens(15, keyframes, 10)).toBe(false));
 });

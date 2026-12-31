@@ -173,6 +173,12 @@ export function keyframeSeekTarget(target: number, keyframes: readonly number[],
   return k + KEYFRAME_LEAD;
 }
 
+/** Where a seek asked for `target` really lands: inside the Video, and on a keyframe when an index is given. */
+export function seekLanding(target: number, durationS: number | null, keyframes: readonly number[] | null, from?: number): number {
+  const t = clampTime(target, durationS);
+  return keyframes ? clampTime(keyframeSeekTarget(t, keyframes, from), durationS) : t;
+}
+
 /**
  * The Chapter loop's span (`L`): the Chapter keyed `key` from its start to the next Chapter's start, or to the Video's
  * end (Infinity while it is unknown: the `ended` event closes the loop then). Null when that Chapter is gone.

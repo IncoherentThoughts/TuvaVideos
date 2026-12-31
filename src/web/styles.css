@@ -740,6 +740,7 @@ dialog.delconfirm .actions { display: flex; justify-content: flex-end; gap: 8px;
 .drawer.playlist .hd .plended { color: var(--accent); font-weight: 500; margin-left: 8px; }
 .drawer.playlist .hd .row .ib sup { font-size: .6em; font-family: var(--font-mono); }
 .drawer.playlist .plbody { padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.plbody { overflow-anchor: none; } /* PlaylistPanel holds the place itself as Played rows are added */
 .plrow { display: grid; grid-template-columns: 96px 1fr; min-height: 64px; /* a 96x54 poster plus padding: a lazy image arriving never moves the rows */ gap: 10px; align-items: center; padding: 6px 6px; border-radius: var(--r-lg); text-align: left; width: 100%; flex: none; }
 .plrow:hover, .plrow:focus-visible { background: var(--bg3); }
 .plrow.current { background: color-mix(in srgb, var(--accent) 16%, transparent); }

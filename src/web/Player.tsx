@@ -12,7 +12,7 @@ import { webLiveElement } from "./playbackLive";
 import { playable, webCopyRules } from "./playbackCopies";
 import { dispatchKey, type PlayerAction } from "../shared/keymap";
 import {
-  AB_OFF, FALLBACK_FPS, abInside, chapterAtTime, chapterLoopSpan, abLoopTarget, abToggle, chapterStepTarget, clampTime, fmtClock, frameNumber, frameStepTarget, keyframeSeekTarget, speedBy, storedLoop, volumeBy, type AbLoop,
+  AB_OFF, FALLBACK_FPS, abInside, chapterAtTime, chapterLoopSpan, abLoopTarget, abToggle, chapterStepTarget, fmtClock, frameNumber, frameStepTarget, seekLanding, speedBy, storedLoop, volumeBy, type AbLoop,
 } from "../shared/playerMath";
 import { startPosition } from "../shared/resume";
 import { SeekThrottle } from "../shared/seekThrottle";
@@ -30,7 +30,7 @@ import { isDefaultAudio, type AudioState } from "../shared/audio";
 import { api, apiError, currentVideos, replaceVideo } from "./data";
 import { holdSortKeys } from "./sortHold";
 import type { Playlist } from "../shared/playlist";
-import { ENDED_LABEL, openAt, reachedEnd, repeatIcon, resumeAllowed, seekWidens, type EntryRange, type Move } from "../shared/playlistPlayer";
+import { ENDED_LABEL, openAt, EntryEnd, repeatIcon, resumeAllowed, seekWidens, type EntryRange, type Move } from "../shared/playlistPlayer";
 import { homeDriveMessage } from "../shared/presence";
 
 export type { ChapterMark } from "./Timeline";
@@ -206,7 +206,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     flashTimer: 0 as unknown as ReturnType<typeof setTimeout>,
     seekWrite: 0 as unknown as ReturnType<typeof setTimeout>,
     firstT: true,
-    entryDone: false, // the Entry's end was handled once; cleared when the playhead is back inside it
+    entryEnd: new EntryEnd(), // so one end of the Entry is never handled twice
   });
   const rateRef = useRef(1);
   const alwaysRef = useRef(false);
@@ -349,10 +349,9 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     const v = vid.current;
     if (!v || v.readyState === 0) return;
     const dur = Number.isFinite(v.duration) ? v.duration : null;
-    let c = clampTime(t, dur);
+    const c = seekLanding(t, dur, mode === "keyframe" ? session.keyframes : null, from);
     const pl = PL.current;
-    if (!internal && pl.playlist && pl.entry && seekWidens(pl.entry, c)) pl.widen?.(); // past the Chapter Entry's end: it is a Video Entry now
-    if (mode === "keyframe" && session.keyframes) c = clampTime(keyframeSeekTarget(c, session.keyframes, from), dur);
+    if (!internal && pl.playlist && pl.entry && seekWidens(pl.entry, c)) pl.widen?.(); // lands past the Chapter Entry's end: it is a Video Entry now
     R.current.seekTarget = c;
     if (!internal) {
       session.produced(); // the user's seek: written
@@ -430,6 +429,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     });
     on("waiting", () => session.started && setBuffering(true));
     on("canplay", () => setBuffering(false));
+    on("seeking", () => r.entryEnd.moved()); // the next end reached is a new one
     on("seeked", () => {
       throttle.current.landed();
       if (!throttle.current.busy) r.seekTarget = null;
@@ -453,7 +453,8 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
         v.currentTime = abLoopTarget(r.ab, v.currentTime, true, r.abArmed) ?? r.cl.a;
         return void v.play().catch(() => {});
       }
-      if (PL.current.playlist) return void entryEnded();
+      // `v.ended` is false when a restart already moved the playhead away before this event arrived
+      if (PL.current.playlist) return void (v.ended && r.entryEnd.video(v.duration) && entryEnded());
       // loop by default (as mpv's --loop-file): back to A with an A-B loop set, else to the start
       const t = abLoopTarget(r.ab, v.currentTime, true, r.abArmed) ?? 0;
       v.currentTime = t;
@@ -483,11 +484,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
         const tgt = AudioEngine.has(v) && AudioEngine.for(v).measuring ? null : (abLoopTarget(r.ab, t, false, r.abArmed) ?? abLoopTarget(r.cl, t, false, r.clArmed));
         if (tgt != null) seekTo(tgt, "exact", undefined, false, true);
         const pl = PL.current;
-        if (tgt == null && !(r.clArmed && r.cl.a != null) && pl.playlist && pl.entry?.end != null) {
-          if (reachedEnd(pl.entry, t)) {
-            if (!r.entryDone && !v.seeking) entryEnded();
-          } else if (t < pl.entry.end - 0.5) r.entryDone = false;
-        }
+        if (tgt == null && !(r.clArmed && r.cl.a != null) && pl.playlist && pl.entry && !v.seeking && r.entryEnd.chapter(pl.entry, t)) entryEnded();
         session.tickResume();
       }
       const now = performance.now();
@@ -519,12 +516,10 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
     const r = R.current;
     const v = vid.current;
     const { playlist: pl, entry: range, next } = PL.current;
-    if (!pl || !v || !next || r.entryDone) return;
-    r.entryDone = true;
+    if (!pl || !v || !next) return;
     const move = next("end");
     if (move.kind === "restart") {
       seekTo(range?.start ?? 0, "exact", undefined, false, true);
-      r.entryDone = false;
       countView(); // Repeat one: each restart is another view, as a lone Video's loop is
       void v.play().catch(() => {});
     } else if (move.kind === "ended") {

@@ -28,6 +28,30 @@ export function reachedEnd(range: EntryRange, t: number): boolean {
   return range.end != null && t >= range.end;
 }
 
+/**
+ * Which end of the Entry has been handled, so that one end is never handled twice (it would skip an Entry). Every seek
+ * forgets it: the next end reached is a new one.
+ */
+export class EntryEnd {
+  private at: number | null = null;
+  /** The playhead is at `t` while playing: true the first time it has reached a Chapter Entry's end. */
+  chapter(range: EntryRange, t: number): boolean {
+    if (this.at != null || !reachedEnd(range, t)) return false;
+    this.at = t;
+    return true;
+  }
+  /** The Video ended: false when that was already handled as the Chapter Entry's end (one playing to the Video's end). */
+  video(durationS: number): boolean {
+    if (this.at != null && this.at > durationS - 0.5) return false;
+    this.at = durationS;
+    return true;
+  }
+  /** The playhead was moved. */
+  moved(): void {
+    this.at = null;
+  }
+}
+
 /** A seek or step landing at `t` goes past the Entry's end: the Chapter Entry becomes a Video Entry for the rest of the Video. */
 export function seekWidens(range: EntryRange, t: number): boolean {
   return reachedEnd(range, t);

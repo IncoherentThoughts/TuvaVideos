@@ -71,6 +71,12 @@ A **fixed list reusing the localhost handlers**; anything not on it is a **404**
 
 Never exposed: Studio, Rescan, Roots, scan progress, every PATCH/PUT/DELETE, merges, screenshots, loop, reveal, choose-file, relocate, `/copy/:id/pcm`, quit, favorites toggling, audio preset writes.
 
+**Who is answered (as built, #344).**
+
+- A request with the Origin `null` or `file://` is for a TV only. From an address approved as `kind = 'mac'`, or one Tailscale would approve as a Mac on sight, it is a 403 with no CORS headers on every route, health, live, the UI files and the preflight included, before any handler runs; nothing is stored for it, and no prompt is raised. A Mac's companion (no Origin) and the listener's own page at `/` (its own Origin) are served.
+- The TV shells stay as they are: Tizen sends no Origin; LG and Google TV send `null` or `file://`, the health request with no header of its own, then `HEAD /api/videos` with `X-Tuva-TV`, preflighted.
+- Before Allow, `GET /api/health` with a `null` or `file://` Origin answers only `app`, `name` and `home`, what discovery reads; `drive` and `version` come once the address is approved.
+
 `/api/videos` for the TV carries the same shape as for the browser plus, per Copy, the TV **Playback profile** decision (§3.1) so the TV app never computes playability itself.
 
 ### 2.4 Indicator and menu
@@ -98,7 +104,7 @@ Its menu: **Turn off**; **This Mac, for the TV**: every LAN address with the por
 *(added after docs/audit/01-security.md, SEC-1, SEC-4, SEC-6)* The allowlist decides by source IP, so these keep a web page from borrowing an Approved TV's access (`src/server/tv.ts`):
 
 - **This machine is never a TV.** Approve refuses 127.0.0.0/8, `::1` and the Mac's own LAN addresses (422), such a request raises no prompt, and an `approved_tv` row for one is listed (so it can be Removed) but not served. `TUVA_TV_LOOPBACK=1` (tests and desktop development only) lifts this, so `http://127.0.0.1:4401/` and the shell served from `127.0.0.1` (tv/shell/README.md) still work.
-- **CORS for the TV app only.** `Access-Control-Allow-Origin: *` (and the preflight, for `GET, HEAD, POST` and `x-tuva-tv, content-type, range`) is sent only when the request has no Origin (Tizen, a same-origin page) or the LG shell's `file://` Origin (`null`); `TUVA_TV_LOOPBACK=1` adds `http://127.0.0.1:*` and `http://localhost:*`. Any other http(s) Origin, except the listener's own (`/` in a desktop browser), gets a 403 and no CORS headers. A Host that is a name rather than an address (DNS rebinding) is a 403.
+- **CORS for the TV app only.** `Access-Control-Allow-Origin: *` (and the preflight, for `GET, HEAD, POST` and `x-tuva-tv, content-type, range`) is sent only when the request has no Origin (Tizen, a same-origin page) or the LG and Google TV shells' `file://` Origin (`null`), which is for TVs only (§2.3); `TUVA_TV_LOOPBACK=1` adds `http://127.0.0.1:*` and `http://localhost:*`. Any other http(s) Origin, except the listener's own (`/` in a desktop browser), gets a 403 and no CORS headers. A Host that is a name rather than an address (DNS rebinding) is a 403.
 - **No file paths.** Answers to the TV leave out each Copy's `path` (the absolute path on the Mac); the TV plays `url`.
 
 ---

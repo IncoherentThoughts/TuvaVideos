@@ -54,7 +54,7 @@ export const api = {
   /** The Library Server (docs/tv-spec.md 2): state, turn on/off, and the Approved TVs prompt. */
   tv: () => get<TvStateDto>("/api/tv"),
   homeApprovals: () => get<HomeApprovalsDto>("/api/home/approvals"),
-  homeApprove: (ip: string, allow: boolean) => post<HomeApprovalsDto>(`/api/home/approvals/${encodeURIComponent(ip)}`, { allow }),
+  homeApprove: (ip: string, allow: boolean, mac: boolean) => post<HomeApprovalsDto>(`/api/home/approvals/${encodeURIComponent(ip)}`, { allow, mac }),
   /** This Mac's Home Server (home-server-spec §4.1, §5.1): setting, Test, connect / refresh of the home index. */
   home: () => get<HomeStatusDto | null>("/api/home"),
   setHome: (p: { address?: string | null; self?: boolean }) => post<HomeStatusDto>("/api/home", p),
@@ -74,7 +74,7 @@ export const api = {
   importFavorites: () => post<{ cancelled: true } | { path: string; applied: number; older: number; unknown: number }>("/api/favorites/import", {}),
   tvOn: () => post<TvStateDto>("/api/tv/on"),
   tvOff: () => post<TvStateDto>("/api/tv/off"),
-  tvApprove: (ip: string) => post<TvStateDto>("/api/tv/approve", { ip }),
+  tvApprove: (ip: string, mac: boolean) => post<TvStateDto>("/api/tv/approve", { ip, mac }),
   tvDeny: (ip: string) => post<TvStateDto>("/api/tv/deny", { ip }),
   /** Serve on launch / Open at login (home-server-spec §2.2). */
   serveSettings: () => get<ServeSettingsDto>("/api/serve-on-launch"),

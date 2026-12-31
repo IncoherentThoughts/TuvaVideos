@@ -13,7 +13,7 @@ const UNREACHABLE_MS = 30_000;
 export function homePromptText(s: HomeApprovalsDto | null): string | null {
   const first = s?.connected ? s.pending[0] : undefined;
   if (!first) return null;
-  return `Allow TV at ${first.ip} on ${s!.server ?? "the Home Server"}?${s!.pending.length > 1 ? ` (+${s!.pending.length - 1})` : ""}`;
+  return `Allow ${first.mac ? `Mac “${first.mac}”` : "TV"} at ${first.ip} on ${s!.server ?? "the Home Server"}?${s!.pending.length > 1 ? ` (+${s!.pending.length - 1})` : ""}`;
 }
 
 export function HomeApprovals() {
@@ -44,7 +44,7 @@ export function HomeApprovals() {
   const answer = async (allow: boolean) => {
     setBusy(true);
     try {
-      setS(await api.homeApprove(first.ip, allow));
+      setS(await api.homeApprove(first.ip, allow, first.mac != null));
     } catch (e) {
       alert(`Home Server: ${apiError(e)}`);
     }

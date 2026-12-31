@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { companionName } from "./companion";
 import type { Config } from "./config";
 import type { Db } from "./db";
 import { log } from "./log";
@@ -12,7 +13,7 @@ import { markMacRequest, markTvRequest, withTvProfile } from "./tvRequest";
 import { excludeNotHere, matchTvRoute, notHereVideoIds, stripPaths, tvListOf } from "./tvRoutes";
 import type { TvBundle } from "./web";
 import type { LiveStreams } from "./live/streams";
-import type { ApprovedDeviceDto, TvStateDto } from "../shared/types";
+import type { ApprovedDeviceDto, PendingDeviceDto, TvStateDto } from "../shared/types";
 import { profileForModel, TV_PROFILE, type PlaybackProfile } from "../shared/playbackProfile";
 import { appVersion, computerName, healthBody, LIBRARY_SERVER_NAME } from "./libraryServerHealth";
 import type { Roots } from "./roots";
@@ -62,6 +63,9 @@ export function isOwnAddress(ip: string, lan: readonly string[] = lanAddresses()
 export const tvCorsOrigin = (origin: string | null, devLoopback = false): boolean =>
   origin == null || origin === "null" || origin.startsWith("file://") || (devLoopback && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin));
 
+/** The Origin of the LG and Google TV shells' `file://` page. For TVs only (tv-spec §2.3). */
+const isTvPageOrigin = (origin: string | null): boolean => origin === "null" || !!origin?.startsWith("file://");
+
 /**
  * Why the TV listener refuses a request before its IP is checked, or null. A Host that is a name rather than an
  * address is a DNS-rebinding page (the TV and its shell use the Mac's IP); an http(s) Origin other than the listener's
@@ -95,6 +99,14 @@ export function tvRequestError(req: Request, devLoopback = false): string | null
   return o != null && o === own ? null : "Origin is not the TV app";
 }
 
+const refusal = (error: string) => new Response(JSON.stringify({ error }), { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store", vary: "origin" } });
+
+/** A device waiting for Allow: a TV's model, or `mac`, the computer name its companion sent. */
+interface Pending {
+  model: string | null;
+  mac: string | null;
+}
+
 interface Activity {
   ip: string;
   model: string | null;
@@ -106,7 +118,7 @@ export class TvServer {
   private server: ReturnType<typeof Bun.serve> | null = null;
   private handler: Handler | null = null;
   private bundle: Pick<TvBundle, "serve"> | null = null;
-  private pending = new Map<string, string | null>();
+  private pending = new Map<string, Pending>();
   private denied = new Set<string>();
   private seenWritten = new Map<string, number>();
   /** The last request from each address, and the last logged refusal per address and reason (`trace`). */
@@ -257,15 +269,21 @@ export class TvServer {
   }
 
   /**
-   * §3.1: a Tailscale address of this Mac's own Tailscale user becomes an Approved device on sight (`via = 'tailscale'`).
-   * With `tailscaleOwn` under `TUVA_TV_LOOPBACK=1` (smoke runs with a stubbed CLI only) loopback and this Mac's LAN
-   * addresses are looked up too, so the stub can stand in for the tailnet between two test machines on one Mac.
+   * §3.1: what Tailscale says of a device of this Mac's own Tailscale user, else null. With `tailscaleOwn` under
+   * `TUVA_TV_LOOPBACK=1` (smoke runs with a stubbed CLI only) loopback and this Mac's LAN addresses are looked up too,
+   * so the stub can stand in for the tailnet between two test machines on one Mac.
    */
-  private async approveOnSight(ip: string): Promise<boolean> {
+  private async onSight(ip: string) {
     const { tailscale: ts, tailscaleOwn, cfg } = this.deps;
-    if (!ts || !this.mayBeTv(ip) || !(isTailscaleAddress(ip) || (tailscaleOwn && cfg.tvLoopback && isOwnAddress(ip)))) return false;
+    if (!ts || !this.mayBeTv(ip) || !(isTailscaleAddress(ip) || (tailscaleOwn && cfg.tvLoopback && isOwnAddress(ip)))) return null;
     const d = await ts.check(ip);
-    if (!d.approve) return false;
+    return d.approve ? d : null;
+  }
+
+  /** A Tailscale device of the same user becomes an Approved device on sight (`via = 'tailscale'`). */
+  private async approveOnSight(ip: string, tvPage: boolean): Promise<boolean> {
+    const d = await this.onSight(ip);
+    if (!d || (tvPage && d.kind === "mac")) return false;
     this.deps.db
       .query("INSERT INTO approved_device (ip, kind, name, model, via, tailscale_login, approved_at, last_seen_at) VALUES (?, ?, ?, NULL, 'tailscale', ?, ?, NULL) ON CONFLICT(ip) DO NOTHING")
       .run(ip, d.kind, d.name, d.login, new Date().toISOString());
@@ -273,21 +291,50 @@ export class TvServer {
     return true;
   }
 
-  /** `GET /api/approvals` (§3.2): what an Approved Mac shows as "Allow TV at ‹IP› on ‹name›?". */
-  remoteApprovals(): RemoteApprovalsDto {
-    return { server: computerName(), pending: [...this.pending].map(([ip, model]) => ({ ip, model })) };
+  /** A Mac, or one that would become one on sight. */
+  private async isMac(ip: string): Promise<boolean> {
+    const kind = this.kindOf(ip);
+    return kind ? kind === "mac" : (await this.onSight(ip))?.kind === "mac";
   }
 
-  /** False, and nothing stored, for an empty address or this machine's own (`isOwnAddress`). */
-  approve(ip: string): boolean {
+  /**
+   * A companion asks from an address approved as a TV. Tailscale's word makes it a Mac at once; else it waits for a new
+   * Allow, and keeps its TV rights meanwhile.
+   */
+  private async askForMac(ip: string, mac: string) {
+    const d = await this.onSight(ip);
+    if (d?.kind === "mac") {
+      this.deps.db.query("UPDATE approved_device SET kind = 'mac', name = ?, via = 'tailscale', tailscale_login = ? WHERE ip = ?").run(d.name, d.login, ip);
+      this.pending.delete(ip);
+    } else if (!this.denied.has(ip)) this.pending.set(ip, { model: null, mac });
+  }
+
+  private pendingList(): PendingDeviceDto[] {
+    return [...this.pending].map(([ip, { model, mac }]) => (mac == null ? { ip, model } : { ip, model, mac }));
+  }
+
+  /** `GET /api/approvals` (§3.2): what an Approved Mac shows as "Allow TV at ‹IP› on ‹name›?". */
+  remoteApprovals(): RemoteApprovalsDto {
+    return { server: computerName(), pending: this.pendingList() };
+  }
+
+  /**
+   * Allow grants what the prompt showed: a Mac only when `shownMac` says it showed one and the entry still is one. An
+   * entry that turned into a Mac since (or a caller that does not say) is let in as a TV, and the Mac stays waiting.
+   * False, and nothing stored, for an empty address or this machine's own (`isOwnAddress`).
+   */
+  approve(ip: string, shownMac = false): boolean {
     ip = normalizeIp(ip.trim());
     if (!this.mayBeTv(ip)) return false;
-    const model = this.pending.get(ip) ?? null;
+    const { model = null, mac: waiting = null } = this.pending.get(ip) ?? {};
+    const mac = shownMac ? waiting : null;
     const now = new Date().toISOString();
+    // an Allow for a Mac also turns a TV's row into a Mac's; an Allow for a TV never changes the kind
+    const asMac = mac == null ? "" : ", kind = 'mac', name = excluded.name, via = 'click'";
     this.deps.db
-      .query("INSERT INTO approved_device (ip, kind, model, via, approved_at, last_seen_at) VALUES (?, 'tv', ?, 'click', ?, NULL) ON CONFLICT(ip) DO UPDATE SET model = COALESCE(excluded.model, model)")
-      .run(ip, model, now);
-    this.pending.delete(ip);
+      .query(`INSERT INTO approved_device (ip, kind, name, model, via, approved_at, last_seen_at) VALUES (?, ?, ?, ?, 'click', ?, NULL) ON CONFLICT(ip) DO UPDATE SET model = COALESCE(excluded.model, model)${asMac}`)
+      .run(ip, mac == null ? "tv" : "mac", mac, model, now);
+    if (mac != null || waiting == null) this.pending.delete(ip);
     this.denied.delete(ip);
     return true;
   }
@@ -317,7 +364,7 @@ export class TvServer {
       on: this.on,
       port: this.port,
       addresses: lanAddresses(),
-      pending: [...this.pending].map(([ip, model]) => ({ ip, model })),
+      pending: this.pendingList(),
       approved,
       playing,
     };
@@ -372,10 +419,12 @@ export class TvServer {
   // no CORS headers and a 403 (tvRequestError). Access is still decided by the TV's IP.
   async fetch(req: Request, ip: string): Promise<Response> {
     const dev = !!this.deps.cfg.tvLoopback;
-    const refused = tvRequestError(req, dev);
+    let refused = tvRequestError(req, dev);
+    // the TV shells' Origins are not taken from a Mac
+    if (!refused && isTvPageOrigin(req.headers.get("origin")) && (await this.isMac(ip))) refused = "Origin is not allowed from a Mac";
     if (refused) {
       this.trace(ip, req, 403, refused);
-      return new Response(JSON.stringify({ error: refused }), { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store", vary: "origin" } });
+      return refusal(refused);
     }
     const cors = tvCorsOrigin(req.headers.get("origin"), dev);
     if (req.method === "OPTIONS") {
@@ -434,14 +483,24 @@ export class TvServer {
     const path = new URL(req.url).pathname;
     const route = matchTvRoute(req.method, path);
     if (!route) return new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "content-type": "application/json", "cache-control": "no-store", "x-tv-route": "unlisted" } });
-    if (route.kind === "health") return json(this.health());
+    const tvPage = isTvPageOrigin(req.headers.get("origin"));
+    if (route.kind === "health") {
+      // before Allow, a TV shell gets what its discovery reads
+      const { app, name, home, ...rest } = this.health();
+      return json(tvPage && !this.isApproved(ip) ? { app, name, home } : { app, name, home, ...rest });
+    }
 
+    const mac = companionName(req);
     const model = req.headers.get("x-tuva-tv")?.trim().slice(0, 120) || null;
-    if (!this.isApproved(ip) && !(await this.approveOnSight(ip))) {
+    if (!this.isApproved(ip) && !(await this.approveOnSight(ip, tvPage))) {
       // no prompt for this machine's own address: it could never be approved
-      if (this.mayBeTv(ip) && !this.denied.has(ip)) this.pending.set(ip, model ?? this.pending.get(ip) ?? null);
+      if (this.mayBeTv(ip) && !this.denied.has(ip)) {
+        const prev = this.pending.get(ip);
+        this.pending.set(ip, { model: model ?? prev?.model ?? null, mac: mac ?? prev?.mac ?? null });
+      }
       return json({ error: "approve" }, 403);
     }
+    if (mac != null && this.kindOf(ip) === "tv") await this.askForMac(ip, mac);
     this.touch(ip, model, path);
 
     if (route.kind === "approvals") return this.approvals(req, ip, path);
@@ -472,14 +531,14 @@ export class TvServer {
     if (this.kindOf(ip) !== "mac") return json({ error: "Approved Macs only" }, 403);
     if (req.method === "POST") {
       const target = normalizeIp(decodeURIComponent(path.slice("/api/approvals/".length)));
-      let allow: unknown;
+      let allow: unknown, shownMac: unknown;
       try {
-        allow = ((await req.json()) as { allow?: unknown }).allow;
+        ({ allow, mac: shownMac } = (await req.json()) as { allow?: unknown; mac?: unknown });
       } catch {}
       if (typeof allow !== "boolean") return json({ error: "allow (true or false) is required" }, 400);
       if (!this.pending.has(target)) return json({ error: "no such pending approval" }, 404);
       if (allow) {
-        if (!this.approve(target)) return json({ error: "this machine's own address is never a TV" }, 422);
+        if (!this.approve(target, shownMac === true)) return json({ error: "this machine's own address is never a TV" }, 422);
       } else this.deny(target);
       log(`Library Server: ${allow ? "Allow" : "Deny"} for ${target}, from the Mac at ${ip}`);
     }

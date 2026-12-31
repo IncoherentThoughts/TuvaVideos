@@ -66,6 +66,8 @@ export async function readDumpFromMusic(timeoutMs = 60_000): Promise<DumpTrack[]
 
 /** A refresh within this long of the last one is reused: a burst of stale-id misses must not re-dump each time. */
 const MIN_REFRESH_GAP_MS = 5_000;
+/** After a refused read, how long a request waits for the retry before it gets the refusal again. */
+const RETRY_WAIT_MS = 1_000;
 
 export class DumpCache {
   private file: DumpFile | null = null;
@@ -73,6 +75,8 @@ export class DumpCache {
   private inflight: Promise<DumpFile> | null = null;
   private lastRefreshAt = 0;
   private idIndex: Map<string, DumpTrack> | null = null;
+  /** The last read's error, until one succeeds. */
+  private failure: unknown = null;
 
   constructor(private path: string, private reader: DumpReader = readDumpFromMusic) {}
 
@@ -96,10 +100,22 @@ export class DumpCache {
 
   /** The cache, taking a dump first if there is none. Throws BridgeRefused when there is neither. */
   async get(): Promise<DumpFile> {
-    return this.peek() ?? (await this.refresh());
+    const cached = this.peek();
+    if (cached) return cached;
+    const failure = this.failure;
+    if (!failure) return this.refresh();
+    // refused before: try again (access may have been granted), but no request waits out a slow read a second time
+    const retry = this.refresh();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooSlow = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(failure), RETRY_WAIT_MS)));
+    try {
+      return await Promise.race([retry, tooSlow]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  /** Cache if present, else try a dump and settle for null (Music.app refused). */
+  /** Cache if present, else try a dump and settle for null: Music.app refused (an empty library is a dump with no tracks). */
   async getOrNull(): Promise<DumpFile | null> {
     try {
       return await this.get();
@@ -124,6 +140,14 @@ export class DumpCache {
       const t0 = performance.now();
       try {
         const tracks = await this.reader();
+        // A library still loading after a rebuild answers empty. Keep the saved read: it alone says what the old ids were.
+        const saved = this.peek();
+        if (!tracks.length && saved?.tracks.length) {
+          this.lastRefreshAt = Date.now();
+          this.failure = null;
+          log("studio dump: Music.app answered with no tracks; keeping the saved read");
+          return saved;
+        }
         const f: DumpFile = { takenAt: new Date().toISOString(), ms: Math.round(performance.now() - t0), tracks };
         mkdirSync(dirname(this.path), { recursive: true });
         const tmp = `${this.path}.tmp`;
@@ -133,8 +157,12 @@ export class DumpCache {
         this.mtime = statSync(this.path).mtimeMs;
         this.idIndex = null;
         this.lastRefreshAt = Date.now();
+        this.failure = null;
         log(`studio dump: ${tracks.length} tracks in ${f.ms} ms`);
         return f;
+      } catch (e) {
+        this.failure = e;
+        throw e;
       } finally {
         this.inflight = null;
       }

@@ -8,6 +8,7 @@ import { frameRateValue, type Playback } from "./playback";
 import { rankCopies } from "./ranking";
 import type { Roots } from "./roots";
 import type { Studio } from "./studio/service";
+import { REFUSED_MESSAGE } from "./studio/bridge";
 import type { Scanner } from "./scan";
 import type { TvServer } from "./tv";
 import type { LiveStreams } from "./live/streams";
@@ -621,7 +622,10 @@ export function createHandler(s: Services) {
         if (p === "/api/artists") return json(listArtists(s.db));
         if (p === "/api/songs") return json(listSongs(s.db));
         if (p === "/api/studio/state") return json(s.studio.state());
-        if (p === "/api/studio/search") return json({ results: await s.studio.search(url.searchParams.get("q") ?? "") });
+        if (p === "/api/studio/search") {
+          const results = await s.studio.search(url.searchParams.get("q") ?? "");
+          return results ? json({ results }) : json({ error: REFUSED_MESSAGE, refused: true }, 502);
+        }
         if ((m = p.match(/^\/api\/songs\/([0-9a-fA-F-]{8,64})\/studio$/))) return json(await s.studio.songStudio(m[1]!));
         if ((m = p.match(/^\/api\/songs\/([0-9a-fA-F-]{8,64})$/))) {
           const song = songDto(s.db, m[1]!);

@@ -6,7 +6,7 @@ import { loadConfig } from "../config";
 import { checkpoint, openDb } from "../db";
 import { initLog } from "../log";
 import { DumpCache } from "./dump";
-import { applyMatches } from "./match";
+import { applyMatches, refreshDump } from "./match";
 
 const cfg = loadConfig();
 initLog(cfg.logPath);
@@ -14,7 +14,7 @@ const db = openDb(cfg.dbPath, cfg.migrationsDir);
 try {
   const dump = new DumpCache(cfg.studioDumpPath);
   let file = process.argv.includes("--cached") ? dump.peek() : null;
-  if (!file) file = await dump.refresh(true);
+  if (!file) file = await refreshDump(db, dump, true);
   const s = applyMatches(db, file.tracks);
   const pct = (n: number, d: number) => (d ? `${((100 * n) / d).toFixed(1)}%` : "n/a");
   const bySong = db.query("SELECT COUNT(DISTINCT song_id) n FROM archive_track WHERE song_id IS NOT NULL").get() as { n: number };

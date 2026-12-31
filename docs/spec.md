@@ -415,7 +415,7 @@ JXA against Music.app through one resident `osascript -l JavaScript` child start
 
 ### 7.2 Library dump
 
-One bulk JXA read of `{persistentID, name, album, artist, albumArtist, duration, cloudStatus}` for all tracks, cached on disk, refreshed each time the matcher runs (after a Sync that changed archive rows, formerly after each Mirror import, and by `bun run studio-match`) and on any persistent-id miss. Filter on `cloudStatus`, never on the localized `kind`.
+One bulk JXA read of `{persistentID, name, album, artist, albumArtist, duration, cloudStatus}` for all tracks, cached on disk, refreshed each time the matcher runs (after a Sync that changed archive rows, formerly after each Mirror import, and by `bun run studio-match`) and on any persistent-id miss. Filter on `cloudStatus`, never on the localized `kind`. A refused read with no saved dump is shown as the §7.1 message in the bar and the search, not as an empty library; with a saved dump, Studio works from it (#353).
 
 ### 7.3 Studio tracks and the matcher
 
@@ -423,7 +423,7 @@ One bulk JXA read of `{persistentID, name, album, artist, albumArtist, duration,
 - **Matcher** runs over every archive Track (formerly Mirror Track) after each Sync that changed archive rows (formerly after each import): key = normalized (name, album) (NFKD, strip diacritics, casefold, drop parentheticals, collapse punctuation/whitespace) against the dump; one hit → Suggested; several → narrow by duration ±3 s then artist token overlap; name-only hits are offered, never auto-matched.
 - **Miss UI**: the Studio bar lists each Track of the Song with its match state and a search box over the dump: "match this Track" (confirmed match) or "add to Song" (Local Studio track). A Song with no Tracks and no Local Studio track shows "no studio tracks".
 - **Absorption**: a Local Studio track whose persistent id equals a fresh match for one of the Song's Mirror Tracks becomes that match automatically.
-- **Stale id**: lookup miss → re-dump, re-match; a confirmed match is touched only once its id has left the dump, and then drops to Suggested. A rejected Suggested match is remembered in `studio_rejection` (migration 0004) so the next import does not suggest it again; `no longer available` tracks are excluded from matching and search (#27).
+- **Stale id**: lookup miss → re-dump, re-match; after every re-read, a Studio track or rejection whose recording (name, album, artist, album artist, length) is back under a new id is carried to it unchanged (#353); otherwise a confirmed match is touched only once its id has left the dump, and then drops to Suggested. A rejected Suggested match is remembered in `studio_rejection` (migration 0004) so the next import does not suggest it again; `no longer available` tracks are excluded from matching and search (#27).
 - **Order**: matched Mirror Tracks by album then track number, then Local Studio tracks by `added_at`. `t` starts `studio_last` for the Song, else the first with a match.
 - Pre-implementation task: run the matcher over the Mirror and record the hit rate; smoke-test play/seek including a stream-only track.
 

@@ -13,9 +13,10 @@ import { openDb, type Db } from "../src/server/db";
 import { runArchiveFollowUps } from "../src/server/localCopy/followUps";
 import { BridgeRefused, ResidentBridge, type Bridge, type PlayerState, type PlayResult } from "../src/server/studio/bridge";
 import { DumpCache, dumpRows, type DumpTrack } from "../src/server/studio/dump";
-import { applyMatches, buildIndex, matchTrack, normalize, rematchTrack, type MirrorTrackInput } from "../src/server/studio/match";
+import { applyMatches, buildIndex, carryIds, matchTrack, normalize, refreshDump, rematchTrack, type MirrorTrackInput } from "../src/server/studio/match";
 import { keyAction } from "../src/shared/keymap";
-import { studioRoute } from "../src/shared/studio";
+import { LatestRequest, studioRoute } from "../src/shared/studio";
+import { Studio } from "../src/server/studio/service";
 import { loadArchiveFixture } from "./helpers/archive";
 
 const MIGRATIONS = join(import.meta.dir, "..", "migrations");
@@ -525,7 +526,7 @@ describe("Studio endpoints (fake dump, fake bridge)", () => {
     expect(dumpReads).toBe(reads + 1);
     expect(p.body).toMatchObject({ active: true, persistentId: "NEW3" });
     const after = (await call("GET", `/api/songs/${S(2)}/studio`)).body.tracks[0];
-    expect(after).toMatchObject({ id: m2.id, persistentId: "NEW3", state: "suggested" }); // confirmed -> drops to Suggested
+    expect(after).toMatchObject({ id: m2.id, persistentId: "NEW3", state: "confirmed" }); // the same recording under a new id
     await call("POST", "/api/studio/stop");
   });
 
@@ -559,5 +560,162 @@ describe("Studio endpoints (fake dump, fake bridge)", () => {
     expect((await call("POST", `/api/songs/${S(1)}/studio`, {})).status).toBe(400);
     expect((await call("POST", "/api/tracks/M1/match", {})).status).toBe(400);
     expect((await call("POST", "/api/studio/play", { studioTrackId: 424242 })).status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe("Music refuses, or rebuilds its library (#353)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuva-studio-353-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  let n = 0;
+  /** A Studio on its own in-memory database, with a fake library the test can swap or refuse. */
+  function rig(tracks: DumpTrack[] = DUMP, path = join(dir, `dump${n++}.json`)) {
+    const db = openDb(":memory:", MIGRATIONS);
+    seed(db);
+    const music = { tracks, refused: false, hang: false, reads: 0 };
+    const dump = new DumpCache(path, async () => {
+      music.reads++;
+      if (music.hang) await new Promise(() => {});
+      if (music.refused) throw new BridgeRefused("-1743");
+      return music.tracks;
+    });
+    const bridge = new FakeBridge();
+    const studio = new Studio(db, {} as never, { bridge, dump, autoPoll: false });
+    return { db, music, dump, bridge, studio, path };
+  }
+  const renumber = (tracks: DumpTrack[]) => tracks.map((t) => ({ ...t, persistentId: `N${t.persistentId}` }));
+  const value = <T>(r: { ok: boolean }) => (r as unknown as { value: T }).value;
+
+  test("a refused read is not an empty library: the Song and the search say so", async () => {
+    const r = rig();
+    r.music.refused = true;
+    expect((await r.studio.songStudio(S(1))).refused).toBe("Music.app refused — check System Settings › Automation");
+    expect(await r.studio.search("alash")).toBeNull();
+    expect(await r.studio.addLocal(S(1), "T1")).toMatchObject({ ok: false, status: 502, refused: true });
+    // access granted: recovers on the next request
+    r.music.refused = false;
+    expect((await r.studio.search("alash"))!.length).toBeGreaterThan(0);
+    expect((await r.studio.songStudio(S(1))).refused).toBeUndefined();
+  });
+
+  test("an empty library is not a refusal", async () => {
+    const r = rig([]);
+    expect(await r.studio.search("alash")).toEqual([]);
+    expect((await r.studio.songStudio(S(1))).refused).toBeUndefined();
+  });
+
+  test("after a refusal no request waits on another slow read", async () => {
+    const r = rig();
+    r.music.refused = true;
+    await r.studio.search("x");
+    r.music.hang = true;
+    const t0 = performance.now();
+    expect(await r.studio.search("x")).toBeNull();
+    expect(await r.studio.search("x")).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(4000);
+    expect(r.music.reads).toBe(2); // one read in flight, shared
+  });
+
+  test("with a saved library read, a refused new read changes nothing", async () => {
+    const first = rig();
+    await first.studio.search("alash");
+    const r = rig(DUMP, first.path);
+    r.music.refused = true;
+    expect((await r.studio.search("alash"))!.length).toBeGreaterThan(0);
+    expect((await r.studio.songStudio(S(1))).refused).toBeUndefined();
+    expect(await r.studio.addLocal(S(1), "not-there")).toMatchObject({ ok: false, status: 502, refused: true });
+  });
+
+  test("a rebuild: one play miss finds every Studio track again; hand matches and rejections hold", async () => {
+    const r = rig();
+    await r.dump.refresh();
+    applyMatches(r.db, DUMP);
+    // Song 3 hand-picks T10 for M6 (name-only), Song 1 gets a Local track, Song 2's Suggested match is rejected
+    expect((await r.studio.matchMirrorTrack("M6", "T10")).ok).toBe(true);
+    const local = value<{ id: number }>(await r.studio.addLocal(S(1), "T8")).id;
+    const rejected = rowsOf(r.db).find((x) => x.mirror_track_id === "M2");
+    r.studio.remove(rejected.id);
+    r.music.tracks = renumber(DUMP);
+    r.bridge.library = new Set(r.music.tracks.map((t) => t.persistentId));
+
+    const s1 = (await r.studio.songStudio(S(1))).tracks[0]!;
+    expect((await r.studio.play(s1.id)).ok).toBe(true);
+    const reads = r.music.reads;
+    for (const n of [1, 3, 4]) for (const t of (await r.studio.songStudio(S(n))).tracks) expect(t.state).not.toBe("missing");
+    expect((await r.studio.songStudio(S(3))).tracks.find((t) => t.mirrorTrackId === "M6")).toMatchObject({ persistentId: "NT10", state: "confirmed" });
+    expect((await r.studio.songStudio(S(1))).tracks.find((t) => t.id === local)).toMatchObject({ persistentId: "NT8", state: "confirmed" });
+    expect((await r.studio.songStudio(S(2))).tracks).toEqual([]);
+    applyMatches(r.db, r.music.tracks);
+    expect((await r.studio.songStudio(S(2))).tracks).toEqual([]);
+    expect(r.music.reads).toBe(reads);
+  });
+
+  test("a rebuild that also retagged a track: the stale Mirror match is matched again, a Local one is kept", async () => {
+    const r = rig();
+    await r.dump.refresh();
+    applyMatches(r.db, DUMP);
+    const local = value<{ id: number }>(await r.studio.addLocal(S(1), "T8")).id;
+    r.music.tracks = renumber(DUMP).map((t) => ({ ...t, artist: `${t.artist} ` }));
+    r.bridge.library = new Set(r.music.tracks.map((t) => t.persistentId));
+    const s1 = (await r.studio.songStudio(S(1))).tracks[0]!;
+    expect((await r.studio.play(s1.id)).ok).toBe(true);
+    expect((await r.studio.songStudio(S(3))).tracks[0]).toMatchObject({ persistentId: "NT3", state: "suggested" });
+    expect((await r.studio.songStudio(S(1))).tracks.find((t) => t.id === local)).toMatchObject({ persistentId: "T8", state: "missing" });
+  });
+});
+
+describe("a rebuild's awkward reads (#353)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuva-studio-353b-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const twin = (persistentId: string): DumpTrack => ({ ...DUMP.find((t) => t.persistentId === "T1")!, persistentId });
+  const add = (db: Db, song: string, track: string | null, id: string, suggested: number) =>
+    db.query("INSERT INTO studio_track (song_id, mirror_track_id, persistent_id, suggested, added_at) VALUES (?, ?, ?, ?, '')").run(song, track, id, suggested);
+  const held = (db: Db) => rowsOf(db).map((r) => [r.song_id, r.persistent_id]);
+
+  test("identical recordings are paired off; too few new ids never list one twice in a Song through a guess", () => {
+    const db = openDb(":memory:", MIGRATIONS);
+    seed(db);
+    add(db, S(1), null, "O1", 0);
+    add(db, S(1), "M1", "O2", 1);
+    carryIds(db, [twin("O1"), twin("O2")], [twin("N1"), twin("N2")]);
+    expect(held(db)).toEqual([[S(1), "N1"], [S(1), "N2"]]);
+    carryIds(db, [twin("N1"), twin("N2")], [twin("P1")]);
+    expect(rowsOf(db).map((r) => [r.mirror_track_id, r.persistent_id])).toEqual([[null, "P1"]]); // the hand-made one stays
+    db.close();
+  });
+
+  test("an empty read does not replace a saved library, so the ids still carry at the next one", async () => {
+    const db = openDb(":memory:", MIGRATIONS);
+    seed(db);
+    let tracks = DUMP;
+    const dump = new DumpCache(join(dir, "d.json"), async () => tracks);
+    await dump.refresh();
+    applyMatches(db, DUMP);
+    const rows = rowsOf(db);
+    tracks = [];
+    expect((await refreshDump(db, dump, true)).tracks).toHaveLength(DUMP.length);
+    expect(rowsOf(db)).toEqual(rows);
+    tracks = DUMP.map((t) => ({ ...t, persistentId: `N${t.persistentId}` }));
+    await refreshDump(db, dump, true);
+    expect(rowsOf(db).map((r) => r.persistent_id)).toEqual(rows.map((r) => `N${r.persistent_id}`));
+    expect((await new DumpCache(join(dir, "none.json"), async () => []).get()).tracks).toEqual([]);
+    db.close();
+  });
+});
+
+describe("a slow `t` (#353)", () => {
+  test("a later press or leaving cancels, and the late answer is then ignored", () => {
+    const req = new LatestRequest();
+    expect(req.cancel()).toBe(false);
+    const first = req.start();
+    expect(first()).toBe(true);
+    expect(req.cancel()).toBe(true);
+    expect(first()).toBe(false);
+    const second = req.start();
+    expect([first(), second()]).toEqual([false, true]);
+    req.done(first);
+    expect(second()).toBe(true);
+    req.done(second);
+    expect(req.cancel()).toBe(false);
   });
 });

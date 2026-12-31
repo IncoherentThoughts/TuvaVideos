@@ -136,7 +136,12 @@ export const api = {
   confirmAllChapters: (videoId: string) => post<{ confirmed: number; chapters: ChapterDto[] }>(`/api/videos/${videoId}/chapters/confirm-all`),
   // Studio playback (spec 7). Transport calls answer with the new StudioStateDto.
   studio: (songId: string) => get<SongStudioDto>(`/api/songs/${encodeURIComponent(songId)}/studio`),
-  studioSearch: (q: string) => get<{ results: DumpHitDto[] }>(`/api/studio/search?q=${encodeURIComponent(q)}`),
+  // not `get`: the body says why a search failed (Music.app refused)
+  studioSearch: async (q: string) => {
+    const r = await fetch(`/api/studio/search?q=${encodeURIComponent(q)}`);
+    if (!r.ok) throw new Error(await r.text());
+    return (await r.json()) as { results: DumpHitDto[] };
+  },
   studioState: () => get<StudioStateDto>("/api/studio/state"),
   studioPlay: (studioTrackId: number, owner: string) => post<StudioStateDto>("/api/studio/play", { studioTrackId, owner }),
   studioPause: () => post<StudioStateDto>("/api/studio/pause"),

@@ -8,7 +8,7 @@ import type { DumpHitDto, MissingTrackDto, SongStudioDto, StudioEnd, StudioEntry
 import { clampStudioSeek } from "../../shared/studio";
 import { BridgeRefused, ResidentBridge, probeAutomation, REFUSED_MESSAGE, type Bridge, type PlayerState } from "./bridge";
 import { DumpCache, isPlayable, type DumpFile, type DumpTrack } from "./dump";
-import { buildIndex, deleteStudioRow, loadMirrorTracks, matchTrack, rematchTrack, type MatchIndex, type StudioRow } from "./match";
+import { buildIndex, deleteStudioRow, loadMirrorTracks, matchTrack, refreshDump, rematchTrack, type MatchIndex, type StudioRow } from "./match";
 
 type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string; refused?: boolean };
 const bad = (error: string, status = 400): { ok: false; status: number; error: string } => ({ ok: false, status, error });
@@ -122,7 +122,7 @@ export class Studio {
 
   /** The Song's Tracks and Studio tracks (spec 7.3). A Song with neither is `{tracks: [], missing: []}`: the UI says "no studio tracks". */
   async songStudio(songId: string): Promise<SongStudioDto> {
-    const file = await this.dump.getOrNull();
+    const file = await this.dump.getOrNull(); // null: Music.app refused and no read is saved
     const idx = file ? this.indexFor(file) : null;
     const mts = loadMirrorTracks(this.db).filter((t) => t.songId === songId);
     const mtById = new Map(mts.map((t) => [t.id, t]));
@@ -163,14 +163,16 @@ export class Studio {
       });
     const lastRow = this.db.query("SELECT studio_track_id FROM studio_last WHERE song_id = ?").get(songId) as { studio_track_id: number } | null;
     const lastId = lastRow && tracks.some((t) => t.id === lastRow.studio_track_id) ? lastRow.studio_track_id : null;
-    return { songId, tracks, missing, lastId, dumpAt: file?.takenAt ?? null };
+    return { songId, tracks, missing, lastId, dumpAt: file?.takenAt ?? null, ...(file ? {} : { refused: REFUSED_MESSAGE }) };
   }
 
   /** Search over the dump (spec 7.3 miss UI): folded tokens against name, album and artist; name hits first. */
-  async search(q: string, limit = 40): Promise<DumpHitDto[]> {
-    const file = await this.dump.getOrNull();
+  /** Null: the library cannot be read (Music.app refused, and no read is saved). */
+  async search(q: string, limit = 40): Promise<DumpHitDto[] | null> {
     const needle = foldQuery(q);
-    if (!file || !needle) return [];
+    if (!needle) return [];
+    const file = await this.dump.getOrNull();
+    if (!file) return null;
     const toks = needle.split(" ");
     const scored: { t: DumpTrack; s: number }[] = [];
     for (const t of file.tracks) {
@@ -191,7 +193,8 @@ export class Studio {
     const mt = this.db.query("SELECT id, song_id FROM archive_track WHERE id = ?").get(mirrorTrackId) as { id: string; song_id: string | null } | null;
     if (!mt) return bad("no such Mirror Track", 404);
     if (!mt.song_id) return bad("this Track has no Song, so it has no Studio tracks", 409);
-    if (!(await this.knows(persistentId))) return bad("that track is not in the Music.app library", 404);
+    const unknown = await this.knows(persistentId);
+    if (unknown) return unknown;
     const now = new Date().toISOString();
     const id = this.tx(() => {
       const old = this.db.query("SELECT * FROM studio_track WHERE mirror_track_id = ?").get(mirrorTrackId) as StudioRow | null;
@@ -214,7 +217,8 @@ export class Studio {
   /** "add to Song": a Local Studio track. A Song that already lists this recording is told so, not duplicated. */
   async addLocal(songId: string, persistentId: string): Promise<Result<{ id: number }>> {
     if (!this.db.query("SELECT 1 FROM song_all WHERE id = ?").get(songId)) return bad("no such Song", 404);
-    if (!(await this.knows(persistentId))) return bad("that track is not in the Music.app library", 404);
+    const unknown = await this.knows(persistentId);
+    if (unknown) return unknown;
     const dup = this.db.query("SELECT id FROM studio_track WHERE song_id = ? AND persistent_id = ?").get(songId, persistentId) as { id: number } | null;
     if (dup) return bad("the Song already lists that track", 409);
     const r = this.db.query("INSERT INTO studio_track (song_id, mirror_track_id, persistent_id, suggested, added_at) VALUES (?, NULL, ?, 0, ?)").run(songId, persistentId, new Date().toISOString());
@@ -254,16 +258,17 @@ export class Studio {
     }
   }
 
-  /** Is the id in the library? A miss re-reads Music.app once (the dump may predate the track). */
-  private async knows(persistentId: string): Promise<boolean> {
-    await this.dump.getOrNull();
-    if (this.dump.byId(persistentId)) return true;
+  /** Null when the id is in the library, else why not. A miss re-reads Music.app once (the dump may predate the track). */
+  private async knows(persistentId: string): Promise<Extract<Result<never>, { ok: false }> | null> {
     try {
-      await this.dump.refresh();
-    } catch {
-      return false;
+      await this.dump.get();
+      if (this.dump.byId(persistentId)) return null;
+      await refreshDump(this.db, this.dump);
+    } catch (e) {
+      log("studio dump unavailable:", String((e as Error).message ?? e));
+      return { ok: false, status: 502, error: REFUSED_MESSAGE, refused: true };
     }
-    return !!this.dump.byId(persistentId);
+    return this.dump.byId(persistentId) ? null : bad("that track is not in the Music.app library", 404);
   }
 
   // ---- playback ----
@@ -329,7 +334,7 @@ export class Studio {
         // Stale persistent id (library rebuilt, spec 7.3): re-dump, re-match that Track, try the new id once.
         // Outside the queue: the dump is slow and a stop must not wait for it.
         log(`studio: persistent id ${row.persistent_id} not in Music.app; re-dumping`);
-        const file = await this.dump.refresh(true);
+        const file = await refreshDump(this.db, this.dump, true);
         if (row.mirror_track_id) rematchTrack(this.db, file.tracks, row.mirror_track_id);
         const again = this.rowFor(studioTrackId) ?? (row.mirror_track_id ? ((this.db.query("SELECT * FROM studio_track WHERE mirror_track_id = ?").get(row.mirror_track_id) as StudioRow | null) ?? null) : null);
         if (!again || again.persistent_id === row.persistent_id) return { ok: false, status: 404, error: "that track is no longer in the Music.app library" };

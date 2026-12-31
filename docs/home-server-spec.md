@@ -189,6 +189,7 @@ Builds tv-spec §3.4, which was specified but never built (`src/server/tv.ts` an
   - Bitrates 8 / 4 / 1.5 Mbit/s for a short edge above 720 / above 480 / otherwise, capped at the source's average (size × 8 / duration, audio included), floor 200 kbit/s.
   - A segment request waits when it is the one being encoded or the next; any other missing one restarts the encoder there. The encoder is paused with SIGSTOP once 6 segments past the last request and resumed with SIGCONT. A request for a different Copy or quality from the same device replaces its stream.
   - **Idle**: a stream nobody has asked anything of for 120 s is stopped and its temp dir deleted, so a slot is not held by a TV that left; a paused player's next segment restarts it.
+  - **A stopped stream is finished** (#347): a segment request still waiting on it gets a 404 and starts no encoder, and its temp dir is removed again once the encoder has exited. After the app starts quitting, `/live/...` answers 503.
   - The busy answer is `503 { error: "busy", streams: [{ device, title }] }`; the device is the TV's model when known, else its address, and the device key is the requesting address.
   - The scan only takes extensions that are all on the TV table, so a video `copy` decision does not arise from today's library; copy mode is reached through a bad audio codec (video `directplay`).
   - The TV profile's version is **2** (the decision gained video `transcode`), so every Copy is re-judged at the first start.

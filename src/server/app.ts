@@ -113,7 +113,7 @@ export async function startApp(cfg: Config, opts: { studio?: StudioOptions; quit
       roots.stop();
       await services.downloads?.shutdown(); // yt-dlp killed, partials kept; the items wait for the next launch
       tv.stop();
-      live.stopAll();
+      live.close(); // this Mac's own Player can still ask until the port closes
       services.serveOnLaunch?.stopAwake();
       studio.shutdown(); // kills the osascript child
       keyframes.shutdown();
@@ -129,7 +129,7 @@ export async function startApp(cfg: Config, opts: { studio?: StudioOptions; quit
       keyframes.shutdown();
       void thumbs.shutdown(); // kills its children synchronously
       studio.shutdown();
-      live.stopAll();
+      live.close();
     },
   });
 }

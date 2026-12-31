@@ -1,7 +1,7 @@
 // The Playlist panel (spec 4.8 "Panel", `q` or the control-bar button): the Entries in Play order in the drawer column.
 // Controlled: the page owns the Playlist (src/web/playlist.ts), the open flag and "show played"; this renders the rows
 // (windowed, 25 at a time, inside the panel's own scrolling body) and reports clicks.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { position, type Entry, type Playlist } from "../shared/playlist";
 import { ENDED_LABEL } from "../shared/playlistPlayer";
 import { panelWindow } from "../shared/playlistPanel";
@@ -65,6 +65,19 @@ export function PlaylistPanel({ playlist: pl, gen, videos, showPlayed, ended, on
   const chapterTitle = useChapterTitles();
   const { n, total } = position(pl);
   const curEntry = pl.order[pl.cursor];
+
+  // Played rows added above (scrolling up) must not move the rows in view: scroll down by what the old first row moved.
+  // By hand, not by scroll anchoring (off in styles.css): Safari has none, and no browser anchors at the very top.
+  const held = useRef<{ el: HTMLElement; top: number; list: string } | null>(null);
+  useLayoutEffect(() => {
+    const b = body.current!;
+    const list = `${gen} ${showPlayed}`;
+    const topOf = (el: HTMLElement) => el.offsetTop - b.offsetTop;
+    const was = held.current;
+    if (was && was.list === list && was.el.isConnected) b.scrollTop += topOf(was.el) - was.top;
+    const el = b.querySelector<HTMLElement>(".plrow");
+    held.current = el && { el, top: topOf(el), list };
+  });
 
   // keep the current Entry in view as it changes (and when Played rows appear above it)
   useEffect(() => {

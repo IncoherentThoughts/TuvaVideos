@@ -11,16 +11,32 @@ export { PLAY_PATH };
 export interface Loc {
   path: string;
   search: string;
+  /** The Playlist Entry (index into `entries`) the history entry was made for (spec 4.8). */
+  entry?: number;
 }
 
 const EVT = "tuva:navigate";
-const read = (): Loc => ({ path: location.pathname, search: location.search });
+const heldEntry = (): number | undefined => {
+  const n = (history.state as { plEntry?: unknown } | null)?.plEntry;
+  return typeof n === "number" ? n : undefined;
+};
+const read = (): Loc => ({ path: location.pathname, search: location.search, entry: heldEntry() });
 
-export function navigate(to: string, opts: { replace?: boolean } = {}) {
-  if (to === location.pathname + location.search) return;
+/** Keep the Playlist Entry on screen with the current history entry, so Back, Forward and a reload return to it. */
+export function keepEntry(entry: number) {
+  history.replaceState({ ...(history.state as object | null), plEntry: entry }, "");
+}
+
+/** `entry`: the Playlist Entry the address is for; another Entry at the same address is its own history entry. */
+export function navigate(to: string, opts: { replace?: boolean; entry?: number } = {}) {
+  const same = to === location.pathname + location.search;
+  if (same && (opts.entry === undefined || opts.entry === heldEntry())) return;
   scrollKeeper.leave();
-  if (opts.replace) history.replaceState(null, "", to);
-  else history.pushState(null, "", to);
+  // a replace stays on the same screen (a drawer closing), so it stays on the same Entry
+  const entry = opts.entry ?? (opts.replace ? heldEntry() : undefined);
+  const state = entry === undefined ? null : { plEntry: entry };
+  if (opts.replace) history.replaceState(state, "", to);
+  else history.pushState(state, "", to);
   window.dispatchEvent(new Event(EVT));
   if (!opts.replace) window.scrollTo(0, 0);
 }
@@ -31,6 +47,11 @@ export function useLocation(): Loc {
     const on = () => setLoc(read());
     window.addEventListener("popstate", on);
     window.addEventListener(EVT, on);
+    // a navigation before this effect ran (the screen leaving a deleted Video on a full load) was not heard
+    setLoc((was) => {
+      const now = read();
+      return now.path === was.path && now.search === was.search && now.entry === was.entry ? was : now;
+    });
     return () => {
       window.removeEventListener("popstate", on);
       window.removeEventListener(EVT, on);
@@ -41,7 +62,7 @@ export function useLocation(): Loc {
 
 export type Route =
   | { name: "library" }
-  | { name: "play"; videoId: string; t: number | null; lyrics: string | null; lyricsVersion: string | null }
+  | { name: "play"; videoId: string; t: number | null; lyrics: string | null; lyricsVersion: string | null; entry?: number }
   | { name: "lyrics"; songId: string }
   | { name: "favorites" }
   | { name: "artists" }
@@ -66,7 +87,7 @@ export function matchRoute(loc: Loc): Route {
     const q = new URLSearchParams(loc.search);
     const t = q.get("t");
     const n = t == null ? NaN : Number(t);
-    return { name: "play", videoId: m[1]!, t: Number.isFinite(n) && n >= 0 ? n : null, lyrics: q.get("lyrics") || null, lyricsVersion: q.get("lv") || null };
+    return { name: "play", videoId: m[1]!, t: Number.isFinite(n) && n >= 0 ? n : null, lyrics: q.get("lyrics") || null, lyricsVersion: q.get("lv") || null, entry: loc.entry };
   }
   const l = p.match(LYRICS_PATH);
   if (l) return { name: "lyrics", songId: l[1]! };

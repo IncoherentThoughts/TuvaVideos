@@ -107,6 +107,14 @@ export function cycleRepeat(pl: Playlist): Playlist {
   return { ...pl, repeat: REPEATS[(REPEATS.indexOf(pl.repeat) + 1) % REPEATS.length]! };
 }
 
+/**
+ * What the Playlist can play: a Video the library holds with an Available Copy. A deleted Video is no longer in the
+ * library; `null` is a library still loading, where nothing counts as deleted.
+ */
+export function playableIn(videos: ReadonlyMap<string, { available: boolean }> | null): Playable {
+  return (id) => !videos || (videos.get(id)?.available ?? false);
+}
+
 function playableAt(pl: Playlist, pos: number, playable: Playable): boolean {
   const e = pl.entries[pl.order[pos]!]!;
   return playable(e.videoId);
@@ -169,6 +177,15 @@ export function jumpToVideo(pl: Playlist, videoId: string): Playlist | null {
   for (let pos = pl.cursor + 1; pos < pl.order.length; pos++) if (at(pos)) return { ...pl, cursor: pos };
   for (let pos = 0; pos <= pl.cursor && pos < pl.order.length; pos++) if (at(pos)) return { ...pl, cursor: pos };
   return null;
+}
+
+/**
+ * The Playlist as the address on screen has it (any way of opening a Video, reload, Back, Forward): the Entry the history
+ * entry was made for while it is still this Video's, else the current one, else as `jumpToVideo`. Null: it ends.
+ */
+export function followAddress(pl: Playlist, videoId: string, entryIndex?: number): Playlist | null {
+  if (entryIndex !== undefined && pl.entries[entryIndex]?.videoId === videoId) return jumpTo(pl, entryIndex);
+  return current(pl)?.videoId === videoId ? pl : jumpToVideo(pl, videoId);
 }
 
 /** The current Chapter Entry ran past its end (a seek or step): it is a Video Entry for the rest of that Video. */

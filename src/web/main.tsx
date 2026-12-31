@@ -46,7 +46,7 @@ function App() {
         {route.name === "songs" && <Songs search={loc.search} />}
         {route.name === "edits" && <EditsView />}
         {route.name === "search" && <SearchResults q={route.q} sort={route.sort} />}
-        {route.name === "play" && <Play videoId={route.videoId} t={route.t} lyrics={route.lyrics} lyricsVersion={route.lyricsVersion} />}
+        {route.name === "play" && <Play videoId={route.videoId} t={route.t} lyrics={route.lyrics} lyricsVersion={route.lyricsVersion} entry={route.entry} />}
         {route.name === "lyrics" && <LyricsPage key={route.songId} songId={route.songId} />}
         {route.name === "notfound" && <div class="empty-state">No such page.</div>}
       </main>

@@ -1,6 +1,6 @@
 // What the Player does with a Playlist (spec 4.8): the pure decisions behind end-of-Entry, the Playlist keys and the
 // control-bar icons. The Player and Now playing screen only carry them out.
-import { advance, current, cycleRepeat, setShuffled, startPlaylist, stepBack, type Entry, type Playable, type Playlist, type Repeat, type Rng } from "./playlist";
+import { advance, current, cycleRepeat, setShuffled, startPlaylist, stepBack, widenToVideo, type Entry, type Playable, type Playlist, type Repeat, type Rng } from "./playlist";
 import { startPosition } from "./resume";
 
 /** The part of a Video that an Entry plays: `end` is null for "to the Video's end" (or while the Chapters are unknown). */
@@ -31,6 +31,17 @@ export function reachedEnd(range: EntryRange, t: number): boolean {
 /** A seek or step landing at `t` goes past the Entry's end: the Chapter Entry becomes a Video Entry for the rest of the Video. */
 export function seekWidens(range: EntryRange, t: number): boolean {
   return reachedEnd(range, t);
+}
+
+/**
+ * A Video opened on a Chapter Entry, once its Chapters are known: a deleted Chapter widens to the Video, and so does a
+ * `?t=` past the Chapter's end (the address wins, as a seek there would).
+ */
+export function settleOpening(pl: Playlist, chapters: readonly { id: string; startS: number }[], durationS: number | null, t: number | null): Playlist {
+  const e = current(pl);
+  if (e?.chapterId === undefined) return pl;
+  if (!chapters.some((c) => c.id === e.chapterId)) return widenToVideo(pl);
+  return t != null && reachedEnd(entryRange(e, chapters, durationS), t) ? widenToVideo(pl) : pl;
 }
 
 /** Where a Video opens: inside a Playlist never at the Resume position (spec 4.8), else as `startPosition`. */

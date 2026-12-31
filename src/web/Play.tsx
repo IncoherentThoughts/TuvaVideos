@@ -1,20 +1,20 @@
 // /play/:videoId[?t=] — the Now playing screen (spec 5.3): the Player on top, the title row, then availability icon,
 // favorite badge, Type and Artist tags (edited inline, HeaderEdit.tsx), with the Chapter strip area reserved below
 // (ticket #26) and the Lyrics drawer on the right (Lyrics.tsx, spec 5.4).
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { chapterAt, lyricsTarget } from "../shared/lyrics/target";
 import { positionIn, resolvePlayingFrom, SOURCE_LABEL, stepFrom } from "../shared/playingFrom";
 import type { ChapterDto, VideoDto } from "../shared/types";
 import { Player, type PlayerCtl } from "./Player";
 import { ChapterStrip, catchTyping } from "./Chapters";
-import { api, apiError, replaceVideo, setLastPlayed, toggleFavorite, useStore } from "./data";
+import { api, apiError, loadVideos, removeVideo, replaceVideo, setLastPlayed, toggleFavorite, useStore } from "./data";
 import { loadPlayingFrom, onPlayingFromChange, savePlayingFrom } from "./playingFrom";
-import { current, jumpTo, jumpToVideo, widenToVideo, cycleRepeat, type Playlist } from "../shared/playlist";
-import { entryRange, libraryPlaylist, nextEntry, nextLabel, playlistFor, prevEntry, prevLabel, repeatLabel, shuffleLabel, shuffleStartLabel, toggleShuffle, type Move } from "../shared/playlistPlayer";
+import { current, followAddress, jumpTo, playableIn, widenToVideo, cycleRepeat, type Playlist } from "../shared/playlist";
+import { entryRange, libraryPlaylist, nextEntry, nextLabel, playlistFor, prevEntry, prevLabel, repeatLabel, settleOpening, shuffleLabel, shuffleStartLabel, toggleShuffle, type Move } from "../shared/playlistPlayer";
 import { endPlaylist, loadPlaylist, onPlaylistChange, playlistStarts, startPlaylist, updatePlaylist } from "./playlist";
 import { endedShows, markEnded, showPlayedFor, toggleShowPlayed, type EndedMark, type ShowPlayed } from "../shared/playlistPanel";
 import { PlaylistPanel } from "./PlaylistPanel";
-import { navigate, playHref } from "./router";
+import { keepEntry, navigate, playHref } from "./router";
 import { AcceptAll, HeaderFields, HeaderTitle } from "./HeaderEdit";
 import { LyricsReader } from "./Lyrics";
 import { RelocateButton } from "./Relocate";
@@ -40,7 +40,15 @@ interface PlayProps {
   t: number | null;
   lyrics: string | null;
   lyricsVersion: string | null;
+  /** The Playlist Entry this history entry was made for (router.tsx). */
+  entry?: number;
 }
+
+// Videos a Playlist names that the loaded library lacks: it is read once more for them, in case they are only newer.
+const rechecked = new Set<string>();
+
+/** The server has no such Video (`get` throws `<url>: <status>`); a failed request is not that. */
+const isGone = (e: unknown) => /: 404$/.test(String((e as Error)?.message));
 
 /** The screen's choices that follow the user from Video to Video: which drawer is open, the Playlist panel. */
 interface Screen {
@@ -103,23 +111,33 @@ export function Play(props: PlayProps) {
   return <NowPlaying key={props.videoId} {...props} screen={screen} />;
 }
 
-function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & { screen: Screen }) {
+function NowPlaying({ videoId, t, lyrics, lyricsVersion, entry: addressEntry, screen }: PlayProps & { screen: Screen }) {
   const { drawer, setDrawer, focusDrawer, setFocusDrawer, audioOpen, setAudioOpen, stateOpen, setStateOpen, plOpen, setPlOpen, ended, setEnded, shownPlayed, setShownPlayed } = screen;
   const { videos } = useStore();
   const [v, setV] = useState<VideoDto | null | undefined>(undefined);
   const session = useSession();
+
+  const [gone, setGone] = useState(false); // the server says this Video was deleted
+  const deletingHere = useRef(false); // the Delete dialog on this screen leaves by itself
 
   // load, then poll: Root availability changes under a playing Copy are seen here (spec 4.2)
   useEffect(() => {
     setLastPlayed(videoId);
     setV(undefined);
     let alive = true;
-    api.video(videoId).then((r) => alive && setV(r)).catch(() => alive && setV(null));
+    setGone(false);
+    const lost = (e: unknown) => {
+      // inside a Playlist, a Video deleted while it plays is left for the next Entry
+      if (!alive || !isGone(e) || deletingHere.current || !playlistFor(loadPlaylist(), videoId)) return;
+      setV(null);
+      setGone(true);
+    };
+    api.video(videoId).then((r) => alive && setV(r)).catch((e) => alive && (setV(null), setGone(isGone(e))));
     const timer = setInterval(() => {
-      api.video(videoId).then((r) => alive && setV(r)).catch(() => {});
+      api.video(videoId).then((r) => alive && setV(r)).catch(lost);
     }, POLL_MS);
     // a conflict reload, an Elevation or a Repoint changed this Video elsewhere on the page (writeLink.ts)
-    const changed = (e: Event) => void ((e as CustomEvent<{ videoId: string }>).detail?.videoId === videoId && api.video(videoId).then((r) => alive && setV(r)).catch(() => {}));
+    const changed = (e: Event) => void ((e as CustomEvent<{ videoId: string }>).detail?.videoId === videoId && api.video(videoId).then((r) => alive && setV(r)).catch(lost));
     window.addEventListener(RELOADED_EVENT, changed);
     return () => {
       alive = false;
@@ -155,29 +173,40 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
   );
 
   // ---- Playlist (spec 4.8) ----
-  // Opening a Video by any route (r, URL, grid, search, `<` `>`): in the Playlist it moves the cursor there, outside it the
-  // Playlist ends and the Player is back to plain Playing from.
+  // Opening a Video by any route (r, URL, grid, search, `<` `>`, Back, Forward): in the Playlist the cursor moves to its
+  // Entry, outside it the Playlist ends and the Player is back to plain Playing from.
   const [, setPlTick] = useState(0);
   useEffect(() => onPlaylistChange(() => setPlTick((n) => n + 1)), []);
-  useEffect(() => {
-    const pl = loadPlaylist();
-    if (!pl || current(pl)?.videoId === videoId) return;
-    const jumped = jumpToVideo(pl, videoId);
-    if (jumped) updatePlaylist(jumped);
-    else endPlaylist();
-  }, [videoId]);
-  const playlist = playlistFor(loadPlaylist(), videoId);
   const [nonce, setNonce] = useState(0); // a new Entry of the same Video opens a fresh Player (it opens at the Entry's start)
-  const playable = (id: string) => byId.get(id)?.available ?? true;
+  // a layout effect: the Player must not see the new address with the old Entry
+  useLayoutEffect(() => {
+    const pl = loadPlaylist();
+    if (!pl) return;
+    const next = followAddress(pl, videoId, addressEntry);
+    if (!next) return endPlaylist();
+    keepEntry(next.order[next.cursor]!);
+    if (next.cursor === pl.cursor) return;
+    updatePlaylist(next);
+    setPlTick((n) => n + 1); // on the first mount the subscription above is not there yet
+    setNonce((n) => n + 1);
+  }, [videoId, t, addressEntry]);
+  const playlist = playlistFor(loadPlaylist(), videoId);
+  const playable = playableIn(videos ? byId : null);
+  useEffect(() => {
+    const missing = videos ? (loadPlaylist()?.entries ?? []).filter((e) => !byId.has(e.videoId) && !rechecked.has(e.videoId)) : [];
+    if (!missing.length) return;
+    for (const e of missing) rechecked.add(e.videoId);
+    void loadVideos();
+  }, [videos]);
   const title = (id: string) => byId.get(id)?.title ?? `Video ${id}`;
 
   /** Make `pl`'s current Entry the one on screen: a Chapter Entry opens at its Chapter's start. */
-  const goTo = (pl: Playlist) => {
+  const goTo = (pl: Playlist, replace = false) => {
     const e = current(pl)!;
     const open = (at: number | null, next: Playlist) => {
       updatePlaylist(next);
       if (e.videoId === videoId) setNonce((n) => n + 1);
-      navigate(playHref(e.videoId, at));
+      navigate(playHref(e.videoId, at), { entry: next.order[next.cursor], replace });
     };
     if (e.chapterId === undefined) return open(null, pl);
     const from = e.videoId === videoId && chaptersRef.current.length ? Promise.resolve(chaptersRef.current) : api.chapters(e.videoId).catch(() => []);
@@ -214,6 +243,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
     const started = libraryPlaylist(videos.map((x) => x.id), videoId);
     if (!started) return "This Video is not in the library";
     startPlaylist(started.entries, { source: "library-all", shuffled: true, startAt: started.order[0] });
+    keepEntry(started.order[0]!);
     return shuffleStartLabel(started.entries.length);
   };
   const playlistRepeat = (): string => {
@@ -228,13 +258,29 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
   const say = (t: string | null) => t && ctl.current?.say(t);
   const jumpEntry = (entryIndex: number) => {
     const pl = loadPlaylist();
-    if (pl) goTo(jumpTo(pl, entryIndex));
+    if (!pl) return;
+    if (videos && !byId.has(pl.entries[entryIndex]!.videoId)) return say("This Video was deleted");
+    goTo(jumpTo(pl, entryIndex));
   };
+
+  // The current Entry's Video is deleted: go on to the next Entry, in place of this history entry so Back still leaves.
+  // With nowhere to go (the end with Repeat off, or nothing left) the panel stays up as the way on.
+  useEffect(() => {
+    if (!gone || !videos) return; // which other Videos are deleted is not known until the library has loaded
+    removeVideo(videoId);
+    const pl = playlistFor(loadPlaylist(), videoId);
+    if (!pl) return;
+    const m = nextEntry(pl, "key", (id) => id !== videoId && playable(id));
+    if (m.kind === "move") return goTo(m.pl, true);
+    setEnded(markEnded(pl, playlistStarts()));
+    setPlOpen(true);
+  }, [gone, !!videos]);
 
   const refresh = () => api.video(videoId).then(setV).catch(() => {});
 
   // ---- Chapters (spec 5.3) ----
   const [chapters, setChapters] = useState<ChapterDto[]>([]);
+  const [loaded, setLoaded] = useState<"ok" | "failed" | null>(null); // the first read of the Chapters
   const [newId, setNewId] = useState<string | null>(null);
   const [curId, setCurId] = useState<string | null>(null);
   const [loopId, setLoopId] = useState<string | null>(null); // `L`: the Chapter the Player loops
@@ -256,7 +302,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
     setCurId(null);
     playhead.current = 0;
     let alive = true;
-    api.chapters(videoId).then((list) => alive && (chaptersRef.current = list, setChapters(list), pointCurrent())).catch(() => {});
+    api.chapters(videoId).then((list) => alive && (chaptersRef.current = list, setChapters(list), setLoaded("ok"), pointCurrent())).catch(() => alive && setLoaded("failed"));
     return () => {
       alive = false;
     };
@@ -377,11 +423,47 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
 
   const entry = playlist ? entryRange(current(playlist), chapters, v?.durationS ?? null) : null;
 
+  // A Chapter Entry opens at its Chapter's start however the Video was opened; `?t=` wins. So its Player waits for the
+  // Chapters. The start is taken once per Player: a later change to the Chapter must not seek.
+  const waiting = !loaded && !!playlist && current(playlist)!.chapterId !== undefined;
+  const playerKey = `${videoId}:${nonce}`;
+  const opened = useRef<{ key: string; at: number | null }>({ key: "", at: null });
+  if (v && !waiting && opened.current.key !== playerKey) opened.current = { key: playerKey, at: entry?.start || null };
+  useLayoutEffect(() => {
+    const pl = playlistFor(loadPlaylist(), videoId);
+    if (pl && loaded === "ok") updatePlaylist(settleOpening(pl, chaptersRef.current, byId.get(videoId)?.durationS ?? v?.durationS ?? null, t));
+  }, [loaded, t, addressEntry]);
+
   const panelOpen = plOpen && !!loadPlaylist();
   const drawerOpen = (audioOpen && !drawer && !!audio) || (!drawer && stateOpen) || drawer;
 
+  const panel = panelOpen && panelPl && (
+    <PlaylistPanel
+      playlist={panelPl}
+      gen={playlistStarts()}
+      videos={byId}
+      loading={!videos}
+      ended={endedShows(ended, panelPl, playlistStarts())}
+      showPlayed={showPlayedFor(shownPlayed, playlistStarts())}
+      onShowPlayed={() => setShownPlayed((s) => toggleShowPlayed(s, playlistStarts()))}
+      onJump={jumpEntry}
+      onPrev={() => say(playlistPrev())}
+      onNext={() => say(playlistNext("key").label)}
+      onShuffle={() => say(playlistShuffle())}
+      onRepeat={() => say(playlistRepeat())}
+      onClose={closePanel}
+    />
+  );
+
   if (v === undefined) return <div class="np"><p class="muted">Loading…</p></div>;
-  if (v === null || v.id !== videoId) return <div class="empty-state">No such Video.</div>;
+  if (v === null || v.id !== videoId) {
+    return (
+      <div class="np">
+        <div class="np-main"><div class="empty-state">No such Video.</div></div>
+        {panel && <div class="drawer-wrap">{panel}</div>}
+      </div>
+    );
+  }
 
   // §7.3: edit controls on a Shared Video follow the session (hidden for a Member, disabled when offline or unsettled).
   // home-server-spec §5.2: a `home_video` row is read-only here (no tag or Chapter editing, no Share)
@@ -394,7 +476,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
   return (
     <div class="np">
       <div class="np-main">
-        {notHere ? <NotHerePanel video={v} /> : <Player key={`${v.id}:${nonce}`} video={v} playlist={playlist} entry={entry} onPlaylistNext={playlistNext} onPlaylistPrev={playlistPrev} onPlaylistShuffle={playlistShuffle} onPlaylistRepeat={playlistRepeat} onPlaylistEnded={() => { const pl = loadPlaylist(); if (pl) setEnded(markEnded(pl, playlistStarts())); }} onPlaylistPanelToggle={() => setPlOpen(!plOpen && !!loadPlaylist())} playlistPanelOpen={plOpen} onPlaylistWiden={() => { const pl = loadPlaylist(); if (pl) updatePlaylist(widenToVideo(pl)); }} startT={t} chapters={marks} onStep={onStep} onChapterLoop={setLoopId} onAddChapter={gate === "enabled" ? (at) => void addChapter(at) : undefined} onTime={onTime} ctl={ctl} studioSongs={() => studioSongs.current} stateOpen={stateOpen} onVideo={setV} onStateToggle={() => (setAudioOpen(false), setStateOpen((on) => !on))} stateHost={drawer ? undefined : stateHost} onLyricsToggle={toggleLyrics} audioOpen={audioOpen} onAudioToggle={toggleAudio} audioSettings={audio} />}
+        {notHere ? <NotHerePanel video={v} /> : waiting ? <p class="muted">Loading…</p> : <Player key={playerKey} video={v} playlist={playlist} entry={entry} onPlaylistNext={playlistNext} onPlaylistPrev={playlistPrev} onPlaylistShuffle={playlistShuffle} onPlaylistRepeat={playlistRepeat} onPlaylistEnded={() => { const pl = loadPlaylist(); if (pl) setEnded(markEnded(pl, playlistStarts())); }} onPlaylistPanelToggle={() => setPlOpen(!plOpen && !!loadPlaylist())} playlistPanelOpen={plOpen} onPlaylistWiden={() => { const pl = loadPlaylist(); if (pl) updatePlaylist(widenToVideo(pl)); }} startT={t ?? opened.current.at} chapters={marks} onStep={onStep} onChapterLoop={setLoopId} onAddChapter={gate === "enabled" ? (at) => void addChapter(at) : undefined} onTime={onTime} ctl={ctl} studioSongs={() => studioSongs.current} stateOpen={stateOpen} onVideo={setV} onStateToggle={() => (setAudioOpen(false), setStateOpen((on) => !on))} stateHost={drawer ? undefined : stateHost} onLyricsToggle={toggleLyrics} audioOpen={audioOpen} onAudioToggle={toggleAudio} audioSettings={audio} />}
         <div class="np-head">
           <div class="np-titlerow">
             <div class="np-titles">
@@ -460,7 +542,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
         )}
         {gate !== "hidden" && (
           <div class="np-delete">
-            <button class="btn small danger" disabled={gate === "disabled"} title={gate === "disabled" ? EDIT_DISABLED_NOTICE : undefined} onClick={() => setDeleting(true)}>
+            <button class="btn small danger" disabled={gate === "disabled"} title={gate === "disabled" ? EDIT_DISABLED_NOTICE : undefined} onClick={() => (setDeleting(true), (deletingHere.current = true))}>
               Delete from library…
             </button>
           </div>
@@ -471,6 +553,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
             onDeleted={() => (deleted.current = true)}
             onClose={() => {
               setDeleting(false);
+              deletingHere.current = false;
               if (deleted.current) navigate("/");
               else ctl.current?.focus();
             }}
@@ -503,22 +586,7 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & {
                 <div class="body"><p class="empty">no lyrics: this Video has no Song. Set one with the Song row, or search for a Song.</p></div>
               </aside>
             ))}
-          {panelOpen && panelPl && (
-            <PlaylistPanel
-              playlist={panelPl}
-              gen={playlistStarts()}
-              videos={byId}
-              ended={endedShows(ended, panelPl, playlistStarts())}
-              showPlayed={showPlayedFor(shownPlayed, playlistStarts())}
-              onShowPlayed={() => setShownPlayed((s) => toggleShowPlayed(s, playlistStarts()))}
-              onJump={jumpEntry}
-              onPrev={() => say(playlistPrev())}
-              onNext={() => say(playlistNext("key").label)}
-              onShuffle={() => say(playlistShuffle())}
-              onRepeat={() => say(playlistRepeat())}
-              onClose={closePanel}
-            />
-          )}
+          {panel}
         </div>
       )}
     </div>

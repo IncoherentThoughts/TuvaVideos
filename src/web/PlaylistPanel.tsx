@@ -17,6 +17,8 @@ interface Props {
   /** Which Playlist start this is: the window starts over with a new one. */
   gen: number;
   videos: ReadonlyMap<string, VideoDto>;
+  /** The library is still loading: a row it cannot name yet is not a deleted one. */
+  loading: boolean;
   /** The list ran out with Repeat off (spec 4.8 Repeat): the header says "Playlist ended". */
   ended: boolean;
   showPlayed: boolean;
@@ -56,7 +58,7 @@ function useChapterTitles(): (e: Entry) => string | null {
   };
 }
 
-export function PlaylistPanel({ playlist: pl, gen, videos, showPlayed, ended, onShowPlayed, onJump, onPrev, onNext, onShuffle, onRepeat, onClose }: Props) {
+export function PlaylistPanel({ playlist: pl, gen, videos, loading, showPlayed, ended, onShowPlayed, onJump, onPrev, onNext, onShuffle, onRepeat, onClose }: Props) {
   const body = useRef<HTMLDivElement>(null);
   // two windows around the current row: upcoming rows grow downward, Played rows (with "show played") grow upward from it
   const down = useWindowed(`${gen}`, Math.max(0, pl.order.length - pl.cursor - 1), PANEL_STEP, { root: body, local: true });
@@ -96,7 +98,7 @@ export function PlaylistPanel({ playlist: pl, gen, videos, showPlayed, ended, on
         {rows.map((r) => {
           const e = pl.entries[r.entryIndex]!;
           const v = videos.get(e.videoId);
-          const ch = chapterTitle(e);
+          const ch = v ? chapterTitle(e) : null;
           const off = v ? !v.available : true;
           return (
             <button
@@ -109,7 +111,7 @@ export function PlaylistPanel({ playlist: pl, gen, videos, showPlayed, ended, on
             >
               {v ? <Poster video={v} /> : <div class="thumb ph unavail" />}
               <span class="pltxt">
-                <span class="pltitle">{v?.title ?? `Video ${e.videoId}`}</span>
+                <span class="pltitle">{v?.title ?? (loading ? "Loading…" : "Deleted Video")}</span>
                 {v?.titleLatin && <span class="pllatin dim">{v.titleLatin}</span>}
                 {ch && <span class="plchap">{ch}</span>}
                 {v && <Tags video={v} />}

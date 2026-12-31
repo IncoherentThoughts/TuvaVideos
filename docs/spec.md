@@ -252,6 +252,9 @@ Unavailable Videos are included, shown greyed, and skipped on advance and by `n`
 #### Entries
 
 - A **Video Entry** plays from the start (never the Resume position) to the end.
+- A Video **deleted from the library** stays in the Playlist, greyed as "Deleted Video", and is skipped like an unavailable one (a click on its row only says it was deleted). When the current Entry's Video turns out to be deleted (deleted elsewhere while it plays, or reached by reload or Back), the Player goes on to the next playable Entry, replacing that history entry; with none left to go to, "No such Video." stands beside the panel.
+- However a Chapter Entry's Video is opened, it starts at the Chapter. A `?t=` in the address wins; one past the Chapter's end makes it a Video Entry, and so does a deleted Chapter.
+- Each history entry remembers its Entry, so Back and Forward move the cursor and the picture together.
 - A **Chapter Entry** plays from the Chapter's start to the next Chapter's start, or the Video's end. The Chapter keys `!` `@` still work. Seeking or stepping past the Entry's end turns it into a Video Entry for the rest of that Video (the panel row drops the Chapter title).
 - Playing inside a Playlist **never writes a Resume position** (`resumeOn` stays false for the whole Entry).
 - Opening a Video that is already in the active Playlist (from anywhere) jumps to that Entry instead of ending the Playlist. If it appears more than once, the first upcoming occurrence wins, else the first.

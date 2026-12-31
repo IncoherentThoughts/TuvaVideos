@@ -16,7 +16,7 @@ import {
 } from "../shared/playerMath";
 import { startPosition } from "../shared/resume";
 import { SeekThrottle } from "../shared/seekThrottle";
-import { studioRoute, type SongStudioDto } from "../shared/studio";
+import { LatestRequest, studioRoute, type SongStudioDto } from "../shared/studio";
 import type { VideoDto } from "../shared/types";
 import { CopyPicker } from "./CopyPicker";
 import { StripFrame, Timeline, type ChapterMark } from "./Timeline";
@@ -185,7 +185,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const studioOn = useRef(false);
   studioOn.current = !!studio;
   const studioCtl = useRef<StudioCtl | null>(null);
-  const studioBusy = useRef(false);
+  const [studioRequest] = useState(() => new LatestRequest());
   const closeStudioRef = useRef<() => Promise<void>>(async () => {});
 
   // ---- mutable state that handlers read ----
@@ -568,23 +568,28 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   /** `t` (spec 7.4): the Video pauses on its frame and the Studio bar opens on the first Song that has Studio tracks. */
   const openStudio = async () => {
-    if (studioBusy.current) return;
-    studioBusy.current = true;
+    if (studioRequest.cancel()) return say("Studio: cancelled"); // `t` again while the library is being read
+    const songs = studioSongs?.() ?? [];
+    if (!songs.length) return say("no studio tracks", 2000);
+    const wanted = studioRequest.start();
+    say("Studio: reading the Music library… (t cancels)", 120_000); // the first read can take a minute
     try {
-      const songs = studioSongs?.() ?? [];
-      if (!songs.length) return say("no studio tracks", 2000);
       const found: SongStudioDto[] = [];
       for (const id of songs) found.push(await api.studio(id));
+      if (!wanted()) return;
       const pick = found.find((d) => d.tracks.some((t) => t.state !== "missing")) ?? found.find((d) => d.tracks.length || d.missing.length);
       if (!pick) return say("no studio tracks", 2000);
+      setOsd(null);
       vid.current?.pause();
       setStudio({ songId: pick.songId, data: pick });
     } catch (e) {
-      say(apiError(e), 2600);
+      if (wanted()) say(apiError(e), 2600);
     } finally {
-      studioBusy.current = false;
+      studioRequest.done(wanted);
     }
   };
+  // a `t` still waiting belongs to this Video: moving on or closing the Player drops it
+  useEffect(() => () => void (studioRequest.cancel() && setOsd(null)), [video.id]);
   /** `t` again, Esc or ×: Music.app stops, the Video is still paused at the same timestamp. */
   const closeStudio = async () => {
     await studioCtl.current?.stop();

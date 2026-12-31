@@ -17,7 +17,8 @@ Decided in [issue #15](https://github.com/IncoherentThoughts/TuvaVideos/issues/1
 - **Miss**: the bar lists each Track of the Song with its match state; a search box over the dump lets the user pick a Music.app track — "match this Track" when a Mirror Track is selected (confirmed match), "add to Song" otherwise (Local Studio track). Allowed on Songs that already have Tracks. A Song with no Tracks on the archive and no Local Studio track shows "no studio tracks".
 - **One match per Mirror Track**; multiplicity comes from the Song having several Tracks.
 - **Absorption**: after an import's matching pass, a Local Studio track whose persistent id equals a fresh match for one of the Song's Mirror Tracks becomes that match (row gains `mirror_track_id`), automatically.
-- **Stale persistent id** (library rebuild): `whose({persistentID})` empty → re-dump, re-match that Track; a confirmed match that now resolves differently drops to Suggested.
+- **Stale persistent id** (library rebuild): `whose({persistentID})` empty → re-dump; every Studio track and rejection whose recording (name, album, artist, album artist, length) is in the new dump under a new id is carried to it as it was; a Mirror match whose recording is gone is re-matched, and a confirmed match that now resolves differently drops to Suggested. Every re-read of the library does this (#353).
+- **Refused library read**: with a saved dump, Studio works from it. With none, the bar and the search show the refusal message; each later request tries the read again but waits at most 1 s for it (#353).
 - **Order**: matched Mirror Tracks by album then track number, then Local Studio tracks in the order added. `t` starts the Song's remembered last-played Studio track (`studio_last`), else the first with a match.
 
 ## Player behaviour

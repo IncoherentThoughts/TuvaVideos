@@ -110,7 +110,7 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
   const [listOpen, setListOpen] = useState(false);
   const [sel, setSel] = useState<string | null>(null); // a Mirror Track chosen for "match this Track"
   const [q, setQ] = useState("");
-  const [results, setResults] = useState<DumpHitDto[] | null>(null);
+  const [results, setResults] = useState<DumpHitDto[] | string | null>(null); // a string: why the search failed
 
   const S = useRef({ st: null as StudioStateDto | null, rx: 0, ab: AB_OFF as AbLoop, abArmed: false, seq: 0, seeking: false, error: null as string | null, loopSeekAt: 0, userPaused: false, resuming: false });
   S.current.ab = ab;
@@ -208,7 +208,7 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
       close.current();
     } else {
       setListOpen(true);
-      sayRef.current("no matched studio track: search below", 2600);
+      if (!data.refused) sayRef.current("no matched studio track: search below", 2600); // refused: the bar says so
     }
     return () => {
       // leaving the Player (route change, `<` `>`) must not leave Music.app playing
@@ -282,7 +282,14 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
   useEffect(() => {
     if (!q.trim()) return void setResults(null);
     let alive = true;
-    const t = setTimeout(() => api.studioSearch(q).then((r) => alive && setResults(r.results)).catch(() => alive && setResults([])), 150);
+    const t = setTimeout(() => api
+      .studioSearch(q)
+      .then((r) => {
+        if (!alive) return;
+        setResults(r.results);
+        if (data.refused) void reload(); // access granted since: fetch the states and offers
+      })
+      .catch((e) => alive && setResults(apiError(e))), 150);
     return () => {
       alive = false;
       clearTimeout(t);
@@ -310,8 +317,8 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
     <div class="studio" data-studio="">
       <div class="st-head">
         <span class="st-tag mono">Studio</span>
-        {error ? (
-          <span class="st-err" role="alert">{error}</span>
+        {error || data.refused ? (
+          <span class="st-err" role="alert">{error ?? data.refused}</span>
         ) : active || cur ? (
           <>
             <span class="st-name">{st?.name || cur?.name || "…"}</span>
@@ -415,7 +422,8 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
                 matching Track “{selTrack.name}” <button class="btn small" onClick={() => setSel(null)}>cancel</button>
               </span>
             )}
-            {results && (
+            {typeof results === "string" && <p class="st-err" role="alert">{results}</p>}
+            {Array.isArray(results) && (
               <div class="st-results">
                 {results.length === 0 && <p class="muted st-empty">nothing in the Music.app library matches</p>}
                 {results.map((r) => (

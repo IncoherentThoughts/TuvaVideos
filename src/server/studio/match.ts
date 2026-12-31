@@ -8,7 +8,7 @@
 // whose persistent id went stale, and respects the rejection tombstones (migration 0004).
 import type { Db } from "../db";
 import { log } from "../log";
-import { isPlayable, type DumpCache, type DumpTrack } from "./dump";
+import { isPlayable, type DumpCache, type DumpFile, type DumpTrack } from "./dump";
 
 // ---- pure ----
 
@@ -199,21 +199,21 @@ export function deleteStudioRow(db: Db, id: number, repointTo: number | null = n
 }
 
 /**
- * One pass of the matcher over the Mirror (or just `onlyTrackId`). Rules, per Mirror Track that has a Song:
+ * One pass of the matcher over the Mirror (or just `onlyTrackIds`). Rules, per Mirror Track that has a Song:
  * - a Local Studio track of the Song whose persistent id is the fresh match becomes that match (absorption);
  * - a confirmed row stays as long as its id is still in the dump; once the id is gone, a fresh match that resolves
  *   differently replaces it and drops it to Suggested (stale id, spec 7.3);
  * - a Suggested row follows the fresh match, and goes when there is none;
  * - no row: a fresh match that was not rejected becomes a Suggested row.
  */
-export function applyMatches(db: Db, dump: readonly DumpTrack[], opts: { onlyTrackId?: string } = {}): MatchStats {
+export function applyMatches(db: Db, dump: readonly DumpTrack[], opts: { onlyTrackIds?: ReadonlySet<string> } = {}): MatchStats {
   const stats = emptyStats();
   stats.dumpTracks = dump.length;
   const index = buildIndex(dump);
   const ids = new Set(dump.map((t) => t.persistentId));
   const now = new Date().toISOString();
   const all = loadMirrorTracks(db);
-  const todo = opts.onlyTrackId ? all.filter((t) => t.id === opts.onlyTrackId) : all;
+  const todo = opts.onlyTrackIds ? all.filter((t) => opts.onlyTrackIds!.has(t.id)) : all;
 
   const getRow = db.query("SELECT * FROM studio_track WHERE mirror_track_id = ?");
   const findLocal = db.query("SELECT * FROM studio_track WHERE song_id = ? AND mirror_track_id IS NULL AND persistent_id = ?");
@@ -286,7 +286,57 @@ export function applyMatches(db: Db, dump: readonly DumpTrack[], opts: { onlyTra
 
 /** Stale id on one Track (spec 7.3): re-match just that Mirror Track against the (freshly re-read) dump. */
 export function rematchTrack(db: Db, dump: readonly DumpTrack[], mirrorTrackId: string): MatchStats {
-  return applyMatches(db, dump, { onlyTrackId: mirrorTrackId });
+  return applyMatches(db, dump, { onlyTrackIds: new Set([mirrorTrackId]) });
+}
+
+// ---- a rebuilt library ----
+
+/** What makes a track the same recording across a library rebuild, when its persistent id is not. */
+const recordingKey = (t: DumpTrack) => JSON.stringify([t.name, t.album, t.artist, t.albumArtist, Math.round(t.duration)]);
+
+/**
+ * A rebuilt library gives every track a new persistent id. A recording whose id left the dump and that is in the new one
+ * under a new id (same tags and length) keeps its Studio tracks, hand-made ones included, and its rejections.
+ */
+export function carryIds(db: Db, before: readonly DumpTrack[], after: readonly DumpTrack[]) {
+  const had = new Set(before.map((t) => t.persistentId));
+  const has = new Set(after.map((t) => t.persistentId));
+  const added = new Map<string, DumpTrack[]>();
+  for (const t of after) if (!had.has(t.persistentId)) (added.get(recordingKey(t)) ?? added.set(recordingKey(t), []).get(recordingKey(t))!).push(t);
+  if (!added.size) return;
+  const move = db.query("UPDATE studio_track SET persistent_id = ? WHERE persistent_id = ?");
+  const reject = db.query("INSERT OR IGNORE INTO studio_rejection (mirror_track_id, persistent_id) SELECT mirror_track_id, ? FROM studio_rejection WHERE persistent_id = ?");
+  db.exec("BEGIN");
+  try {
+    for (const t of before) {
+      const twins = has.has(t.persistentId) ? undefined : added.get(recordingKey(t));
+      if (!twins) continue;
+      move.run((twins.find((x) => x.cloudStatus === t.cloudStatus) ?? twins[0]!).persistentId, t.persistentId);
+      for (const x of twins) reject.run(x.persistentId, t.persistentId);
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+/**
+ * Re-reads Music.app (`DumpCache.refresh`) and brings the Studio tracks along when ids changed: carried by recording,
+ * and a Mirror match whose recording is gone is matched again (spec 7.3). Every re-read goes through here, since the
+ * previous dump is the only record of what an old id was.
+ */
+export async function refreshDump(db: Db, dump: DumpCache, force = false): Promise<DumpFile> {
+  const before = dump.peek();
+  const file = await dump.refresh(force);
+  if (!before || before === file) return file;
+  carryIds(db, before.tracks, file.tracks);
+  const had = new Set(before.tracks.map((t) => t.persistentId));
+  const has = new Set(file.tracks.map((t) => t.persistentId));
+  const rows = db.query("SELECT mirror_track_id, persistent_id FROM studio_track WHERE mirror_track_id IS NOT NULL").all() as { mirror_track_id: string; persistent_id: string }[];
+  const stale = new Set(rows.filter((r) => had.has(r.persistent_id) && !has.has(r.persistent_id)).map((r) => r.mirror_track_id));
+  if (stale.size) applyMatches(db, file.tracks, { onlyTrackIds: stale });
+  return file;
 }
 
 export interface MatcherDeps {
@@ -307,7 +357,7 @@ export async function runStudioMatcher(db: Db, deps?: MatcherDeps): Promise<Matc
   }
   let file;
   try {
-    file = await deps.dump.refresh(true);
+    file = await refreshDump(db, deps.dump, true);
   } catch (e) {
     file = deps.dump.peek();
     log(`studio matcher: Music.app dump failed (${String((e as Error).message ?? e)})${file ? "; using the cached dump" : "; skipped"}`);

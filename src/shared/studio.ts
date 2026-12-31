@@ -49,6 +49,8 @@ export interface SongStudioDto {
   /** `studio_last`: the Studio track `t` starts, when it still exists. */
   lastId: number | null;
   dumpAt: string | null;
+  /** Set when the Music.app library could not be read and no read is saved: the states and offers here are unchecked. */
+  refused?: string;
 }
 
 export type StudioEnd = "external" | "stopped" | "stop" | "refused";
@@ -112,4 +114,23 @@ export function studioRoute(a: PlayerAction): StudioKeyRoute {
 export function clampStudioSeek(position: number, duration: number | null): number {
   const max = duration != null && duration > 0 ? duration : Infinity;
   return Math.min(max, Math.max(0, position));
+}
+
+/** The one `t` that may still open the bar: cancelling or starting another makes an earlier one's late answer harmless. */
+export class LatestRequest {
+  private current: (() => boolean) | null = null;
+  /** Returns a check that is true while this request is the one waited for. */
+  start(): () => boolean {
+    const mine = () => this.current === mine;
+    return (this.current = mine);
+  }
+  /** True when a request was waiting. */
+  cancel(): boolean {
+    const was = !!this.current;
+    this.current = null;
+    return was;
+  }
+  done(request: () => boolean) {
+    if (this.current === request) this.current = null;
+  }
 }

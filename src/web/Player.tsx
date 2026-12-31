@@ -587,7 +587,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   };
   /** `t` again, Esc or ×: Music.app stops, the Video is still paused at the same timestamp. */
   const closeStudio = async () => {
-    await studioCtl.current?.stop();
+    studioCtl.current?.stop(); // not waited for: the bar closes whatever Music.app does
     setStudio(null);
     refocus();
   };

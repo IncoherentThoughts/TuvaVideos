@@ -7,6 +7,7 @@ import { AB_OFF, abInside, abLoopTarget, abToggle, fmtClock, type AbLoop } from 
 import { SeekThrottle } from "../shared/seekThrottle";
 import { clampStudioSeek, type DumpHitDto, type SongStudioDto, type StudioEntryDto, type StudioStateDto } from "../shared/studio";
 import { api, apiError } from "./data";
+import { StudioLink } from "./studioLink";
 import { CloseIcon, CheckIcon, PauseIcon, PlayIcon, NoteIcon } from "./ui";
 
 export const REFUSED = "Music.app refused — check System Settings › Automation";
@@ -15,8 +16,8 @@ export const REFUSED = "Music.app refused — check System Settings › Automati
 export interface StudioCtl {
   /** A retargeted key: toggle pause, seek by seconds, or the A-B loop. */
   key(op: "toggle" | "loop" | { seek: number }): void;
-  /** Stops Music.app if our track is playing there. */
-  stop(): Promise<void>;
+  /** Stops Music.app if our track is playing there, or about to. Does not wait for Music.app. */
+  stop(): void;
 }
 
 interface Props {
@@ -114,6 +115,8 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
 
   const S = useRef({ st: null as StudioStateDto | null, rx: 0, ab: AB_OFF as AbLoop, abArmed: false, seq: 0, seeking: false, error: null as string | null, loopSeekAt: 0, userPaused: false, resuming: false });
   S.current.ab = ab;
+  const link = useRef<StudioLink>(null!);
+  link.current ??= new StudioLink((owner) => api.studioStop(owner));
   const close = useRef(onClose);
   close.current = onClose;
   const sayRef = useRef(say);
@@ -126,7 +129,7 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
     setSt(s);
     // Music.app quirk (smoke run): after a handful of backward seeks it pauses itself, loop or not. A pause that follows
     // our own loop seek (and still next to A), which nobody asked for, is undone here so the A-B loop keeps looping.
-    if (s.active && s.state === "paused" && S.current.ab.b != null && !S.current.userPaused && !S.current.resuming && performance.now() - S.current.loopSeekAt < 2000 && (s.position ?? 0) <= (S.current.ab.a ?? 0) + 2) {
+    if (s.active && s.state === "paused" && S.current.ab.b != null && !S.current.userPaused && !S.current.resuming && !link.current.closed && performance.now() - S.current.loopSeekAt < 2000 && (s.position ?? 0) <= (S.current.ab.a ?? 0) + 2) {
       S.current.resuming = true;
       api
         .studioResume()
@@ -140,6 +143,7 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
     }
   };
   const fail = (e: unknown) => {
+    if (link.current.closed) return;
     const m = apiError(e);
     if (m.startsWith("Music.app refused")) {
       S.current.error = REFUSED;
@@ -164,12 +168,15 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
   };
 
   const play = async (id: number) => {
+    if (!link.current.playing()) return;
     setError(null);
     S.current.error = null;
     S.current.userPaused = false;
     const seq = ++S.current.seq;
     try {
-      apply(await api.studioPlay(id), seq);
+      const r = await api.studioPlay(id, link.current.owner);
+      if (link.current.closed) return;
+      apply(r, seq);
       setAb(AB_OFF);
       void reload(); // studio_last moved, and a stale id may have been re-matched
     } catch (e) {
@@ -210,9 +217,21 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
       setListOpen(true);
       sayRef.current("no matched studio track: search below", 2600);
     }
+    // leaving the Player (route change, `<` `>`) must not leave Music.app playing
+    return () => link.current.leave();
+  }, []);
+
+  // ---- nor must a reload or a closed tab; a page restored from the back/forward cache has given its session up ----
+  useEffect(() => {
+    const hide = () => link.current.leave();
+    const show = (e: PageTransitionEvent) => {
+      if (e.persisted && link.current.closed) close.current();
+    };
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
     return () => {
-      // leaving the Player (route change, `<` `>`) must not leave Music.app playing
-      if (S.current.st?.active) void fetch("/api/studio/stop", { method: "POST", keepalive: true }).catch(() => {});
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
     };
   }, []);
 
@@ -270,11 +289,9 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
         sayRef.current(r.label);
       } else seekTo(position() + op.seek);
     },
-    async stop() {
-      if (S.current.st?.active) {
-        S.current.st = { ...S.current.st, active: false };
-        await api.studioStop().catch(() => {});
-      }
+    stop() {
+      link.current.close();
+      if (S.current.st) S.current.st = { ...S.current.st, active: false };
     },
   };
 
@@ -336,7 +353,7 @@ export function StudioBar({ songId, initial, say, onClose, ctl }: Props) {
         <button class={`btn small${listOpen ? " on" : ""}`} aria-pressed={listOpen} tabIndex={-1} onClick={() => setListOpen(!listOpen)}>
           Tracks{data.tracks.length + data.missing.length ? ` (${data.tracks.length}/${data.tracks.length + data.missing.length})` : ""}
         </button>
-        <button class="ib" tabIndex={-1} title="Back to the Video (t, Esc)" aria-label="Close Studio" onClick={() => close.current()}>
+        <button class="ib" tabIndex={-1} title="Back to the Video (t, Esc)" aria-label="Close Studio" onClick={() => (link.current.close(), close.current())}>
           <CloseIcon />
         </button>
       </div>

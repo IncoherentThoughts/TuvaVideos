@@ -384,8 +384,12 @@ select.chip { appearance: none; -webkit-appearance: none; background: var(--bg2)
 .qpick .copt { grid-template-columns: 64px 1fr; }
 .qpick .cbtn.on { color: var(--accent); }
 
-.player:fullscreen { display: flex; flex-direction: column; border-radius: 0; box-shadow: none; }
-.player:fullscreen .stage { flex: 1; width: 100%; aspect-ratio: auto !important; border-radius: 0; }
+/* Fullscreen is the Now playing wrapper (Play.tsx); the Player covers it, so the drawer and the page stay unseen. */
+[data-fs-host]:fullscreen { background: #000; }
+[data-fs-host]:fullscreen :is(.np > .muted, .empty-state) { color: #aaa; } /* between two Videos */
+[data-fs-host]:fullscreen .nothere-panel { position: fixed; inset: 0; z-index: 100; aspect-ratio: auto; border-radius: 0; }
+.player.fs { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; border-radius: 0; box-shadow: none; }
+.player.fs .stage { flex: 1; width: 100%; aspect-ratio: auto !important; border-radius: 0; }
 
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bg3); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 8px 16px; z-index: 50; box-shadow: 0 8px 24px var(--shadow); }
 
@@ -541,7 +545,7 @@ button.st-main:hover { background: var(--bg3); }
 .st-results { display: grid; gap: 2px; max-height: 190px; overflow-y: auto; }
 .st-res { display: flex; align-items: baseline; gap: 10px; padding: 2px 4px; border-radius: var(--r); }
 .st-res:hover { background: var(--bg3); }
-.player:fullscreen .studio { border-radius: 0; }
+.player.fs .studio { border-radius: 0; }
 
 /* ---- source line under Now playing ---- */
 .np-source { margin-top: 24px; font-size: var(--fs-sm); }

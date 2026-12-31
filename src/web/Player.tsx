@@ -38,6 +38,9 @@ export type { ChapterMark } from "./Timeline";
 /** A Chapter's key for the Chapter loop: its id, else its start (a mark built without one). */
 export const chapterKey = (c: ChapterMark): string => c.id ?? `@${c.startS}`;
 
+/** Fullscreen is the page's `[data-fs-host]` (Play.tsx), which outlives this Player: a new Video or Entry stays in it. */
+const inFullscreen = () => !!document.fullscreenElement?.hasAttribute("data-fs-host");
+
 export interface PlayerCtl {
   time(): number;
   seekTo(t: number): void;
@@ -170,7 +173,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   const [rate, setRate] = useState(1);
   const [vol, setVol] = useState({ volume: audio.volume, muted: audio.muted });
   const [buffering, setBuffering] = useState(false);
-  const [fs, setFs] = useState(false);
+  const [fs, setFs] = useState(inFullscreen); // a Player built in fullscreen knows it at once
   const [ab, setAb] = useState<AbLoop>(() => storedLoop(video.loop) ?? AB_OFF); // a loop left set last time comes back (spec 4.3)
   const [chLoop, setChLoop] = useState<string | null>(null); // `L`: the looped Chapter's key; apart from the A-B loop and never kept
   const [aspect, setAspect] = useState<number | null>(null);
@@ -460,7 +463,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
       countView(); // each loop back from the end is another view
       void v.play().catch(() => {});
     });
-    const fsChange = () => setFs(document.fullscreenElement === box.current);
+    const fsChange = () => setFs(inFullscreen());
     document.addEventListener("fullscreenchange", fsChange);
 
     // page leave: sendBeacon, so it survives the unload
@@ -563,7 +566,7 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
-    else void box.current?.requestFullscreen().catch(() => {});
+    else void box.current?.closest("[data-fs-host]")?.requestFullscreen().catch(() => {});
   };
 
   /** `t` (spec 7.4): the Video pauses on its frame and the Studio bar opens on the first Song that has Studio tracks. */

@@ -191,7 +191,7 @@ Keys are handled only while the Player container has focus. No native `<video co
 | ⌫ | speed 1.0× |
 | 9 0 | volume ±5 (departs from mpv's ±2) |
 | m | mute |
-| f | fullscreen the Player container (OSD and chapter strip stay, drawer hides) |
+| f | fullscreen the Player container (OSD and chapter strip stay, drawer hides); stays on while another Video or Entry opens on the Player page, ends on `f`, Esc or leaving it |
 | l | A-B loop: set A, set B, off |
 | L | Chapter loop: the Chapter playing, on / off |
 | ! @, PgUp PgDn | previous / next Chapter (no-op with OSD "no chapters" when the Video has none) |

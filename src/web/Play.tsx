@@ -100,7 +100,22 @@ export function Play(props: PlayProps) {
   const [shownPlayed, setShownPlayed] = useState<ShowPlayed>({ gen: 0, on: false });
 
   const screen: Screen = { drawer, setDrawer, focusDrawer, setFocusDrawer, audioOpen, setAudioOpen, stateOpen, setStateOpen, plOpen, setPlOpen, ended, setEnded, shownPlayed, setShownPlayed };
-  return <NowPlaying key={props.videoId} {...props} screen={screen} />;
+  // Fullscreen (`f`) is this element, not the Player: it stays while the Video under it is replaced, and a page can't
+  // enter fullscreen again without a gesture. With no Player in it (loading, no such Video) `f` is handled here.
+  const fsHost = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "f" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (document.fullscreenElement === fsHost.current && !fsHost.current?.querySelector("[data-player]")) void document.exitFullscreen();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div ref={fsHost} data-fs-host="">
+      <NowPlaying key={props.videoId} {...props} screen={screen} />
+    </div>
+  );
 }
 
 function NowPlaying({ videoId, t, lyrics, lyricsVersion, screen }: PlayProps & { screen: Screen }) {

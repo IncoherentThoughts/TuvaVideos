@@ -13,10 +13,11 @@ import { Pane } from "./Pane"
 import { Player } from "./Player"
 import { setActivePlaylist } from "./playlistOps"
 import { Search } from "./Search"
-import { api, exitApp, writes } from "./data"
+import { playerOnScreen, pollSends } from "./sendPoll"
+import { api, exitApp, writes, type TvPlay } from "./data"
 import { focusEl, keyOf } from "./focus"
 import { installKeys } from "./input"
-import { makeEntry, pop, push, replaceTop, top, type Entry, type Route } from "./nav"
+import { makeEntry, openSent, pop, push, replaceTop, top, type Entry, type Route } from "./nav"
 import { libraryOrder, libraryTiles, shuffleStart, type TvData } from "./rails"
 import type { Nav } from "./screen"
 
@@ -155,6 +156,50 @@ function App() {
     const t = q.get("t")
     nav.play(id, { startS: t != null && t !== "" ? Number(t) : null, playingFrom: { source: "library", ids: libraryOrder(nav.data.videos).map((v) => v.id) } })
   }, [!!nav])
+
+  // Send to TV (docs/tv-spec.md 12): only while the library is loaded and the app is in front, so a connected TV is one
+  // that can play.
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden")
+  useEffect(() => {
+    const on = () => setVisible(document.visibilityState !== "hidden")
+    document.addEventListener("visibilitychange", on)
+    return () => document.removeEventListener("visibilitychange", on)
+  }, [])
+  const sent = useRef(0)
+  const playSent = async ({ videoId, startS }: TvPlay) => {
+    const n = ++sent.current // a newer send wins over one still being opened
+    const now = live.current.load
+    if (now.state !== "ready") return
+    let videos = now.data.videos
+    if (!videos.some((v) => v.id === videoId)) {
+      // newer than the library on screen: read it again first
+      const fresh = await loadAll().catch(() => null)
+      if (n !== sent.current) return
+      if (fresh) {
+        setLoad({ state: "ready", data: fresh })
+        videos = fresh.videos
+      }
+    }
+    if (!videos.some((v) => v.id === videoId)) return say("That Video is not on this server")
+    if (top(live.current.stack).route.kind === "player") {
+      playerOnScreen.writeResume?.()
+      await writes.settled() // the new Player reads the Resume position: this write first (it may be the same Video)
+      if (n !== sent.current) return
+    }
+    setActivePlaylist(null)
+    setPane({ open: false, focusKey: null })
+    paneReturn.current = null
+    const playingFrom = { source: "library" as const, ids: libraryOrder(videos).map((v) => v.id) }
+    setStack((s) => openSent(s, { kind: "player", videoId, startS, playingFrom, playlist: null }))
+  }
+  const onSent = useRef(playSent)
+  onSent.current = playSent
+  useEffect(() => {
+    if (load.state !== "ready" || !visible) return
+    const stop = new AbortController()
+    void pollSends({ next: api.next, play: (p) => void onSent.current(p), signal: stop.signal })
+    return () => stop.abort()
+  }, [load.state, visible])
 
   const topEntry = top(stack)
   const stepPlayer = (e: Entry, videoId: string, o: { startS: number | null; playlist: import("../shared/playlist").Playlist | null }) => {

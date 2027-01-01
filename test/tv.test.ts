@@ -101,7 +101,7 @@ describe("route list", () => {
   });
 
   test("the writes are exactly resume and view, plus the Approved Macs' Allow / Deny and /api/me/*; nothing editable is listed", () => {
-    expect(TV_ROUTES.filter((r) => r.method !== "GET").map((r) => r.sample)).toEqual([`/api/videos/${V(1)}/resume`, `/api/videos/${V(1)}/view`, "/api/approvals/192.168.4.56", "/api/me/resume"]);
+    expect(TV_ROUTES.filter((r) => r.method !== "GET").map((r) => r.sample)).toEqual([`/api/videos/${V(1)}/resume`, `/api/videos/${V(1)}/view`, "/api/approvals/192.168.4.56", "/api/me/resume", "/api/tvs/192.168.4.56/play"]);
     expect(TV_ROUTES.filter((r) => r.method === "PUT").every((r) => r.kind === "mac")).toBe(true);
     expect(TV_ROUTES.filter((r) => r.kind === "approvals").map((r) => `${r.method} ${r.sample}`)).toEqual(["GET /api/approvals", "POST /api/approvals/192.168.4.56"]);
     for (const bad of ["/copy/1/pcm", "/api/studio/state", "/api/roots", "/api/scan", "/api/rescan", "/api/quit", "/app.js", "/api/tv", "/favorites", "/themes/a/b.css"]) {
@@ -283,7 +283,8 @@ describe("Library Server listener", () => {
     // walk the data: every listed route is answered by its handler (never the unlisted 404)
     for (const r of TV_ROUTES) {
       const path = r.sample.replace(`/videos/${V(1)}`, `/videos/${vid}`).replace("/copies/1", `/copies/${copy}`).replace("/copy/1", `/copy/${copy}`).replace(`/thumbs/${V(1)}/`, `/thumbs/${vid}/`).replace("/live/1/", `/live/${copy}/`);
-      const res = await tvReq(path, { method: r.method, headers: tvModel, body: r.method === "POST" ? JSON.stringify({ resumeS: 3 }) : undefined });
+      // Send to TV's poll is held for 25 s: a HEAD gets its answer at once (test/tvSend.test.ts holds it)
+      const res = await tvReq(path, { method: r.kind === "tv" ? "HEAD" : r.method, headers: tvModel, body: r.method === "POST" ? JSON.stringify({ resumeS: 3 }) : undefined });
       expect([r.method, path, res.headers.get("x-tuva-route") ?? res.headers.get("x-tv-route")]).toEqual([r.method, path, null]);
       if (r.kind === "live") expect(res.status).toBe(200); // the playlist (home-server-spec 7.2)
       else if (r.kind === "approvals") expect(res.status).toBe(403); // Approved Macs only (home-server-spec §3.2)

@@ -9,7 +9,8 @@ export type TvRouteKind =
   | "ui" // the TV app's UI files, served by the Library Server
   | "live" // the Live streams (home-server-spec 7)
   | "approvals" // pending TV approvals and Allow / Deny, for Approved Macs only (home-server-spec §3.2)
-  | "mac"; // a localhost handler, for Approved Macs only (the home index, home-server-spec §2.3)
+  | "mac" // for Approved Macs only (home-server-spec §2.3): a localhost handler, or `/api/tvs*` answered by the Library Server
+  | "tv"; // Send to TV's long poll, for Approved TVs only, answered by the Library Server (tv-spec 12)
 
 export interface TvRoute {
   method: "GET" | "POST" | "PUT";
@@ -51,6 +52,10 @@ export const TV_ROUTES: readonly TvRoute[] = [
   // Resume and Favorites follow you (home-server-spec §6): Approved Macs only
   { method: "GET", pattern: /^\/api\/me\/state$/, kind: "mac", sample: "/api/me/state" },
   { method: "PUT", pattern: /^\/api\/me\/(resume|favorite|favorites)$/, kind: "mac", sample: "/api/me/resume" },
+  // Send to TV (tv-spec 12): the TV waits here; an Approved Mac lists the connected TVs and plays on one
+  { method: "GET", pattern: /^\/api\/tv\/next$/, kind: "tv", sample: "/api/tv/next" },
+  { method: "GET", pattern: /^\/api\/tvs$/, kind: "mac", sample: "/api/tvs" },
+  { method: "POST", pattern: /^\/api\/tvs\/[0-9A-Fa-f.:%]{2,64}\/play$/, kind: "mac", sample: "/api/tvs/192.168.4.56/play" },
   // TV-only
   { method: "GET", pattern: /^\/$/, kind: "ui", sample: "/" },
   { method: "GET", pattern: /^\/tv\.js$/, kind: "ui", sample: "/tv.js" },

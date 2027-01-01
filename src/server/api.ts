@@ -11,6 +11,8 @@ import type { Studio } from "./studio/service";
 import { REFUSED_MESSAGE } from "./studio/bridge";
 import type { Scanner } from "./scan";
 import type { TvServer } from "./tv";
+import { SendToTv } from "./sendToTv";
+import { parseTvPlay } from "./tvSend";
 import type { LiveStreams } from "./live/streams";
 import { answerHomeApproval, homeApprovals, type HomeServerTarget } from "./homeApprovals";
 import type { HomeServer, HomeView } from "./homeServer";
@@ -388,6 +390,9 @@ export function createHandler(s: Services) {
     }
   };
 
+  // Send to TV (tv-spec 12): localhost only, never for a request the Library Server passed in.
+  const sendToTv = new SendToTv({ db: s.db, tv: s.tv, target: () => (s.homeServer ?? s.home?.target)?.() ?? null });
+
   const trashInfo = () => {
     const t = resolveTrash(s.cfg.trash);
     return t ? { available: true, command: t.label } : { available: false, notice: NO_TRASH_NOTICE };
@@ -572,6 +577,7 @@ export function createHandler(s: Services) {
         if ((m = p.match(/^\/thumbs\/([0-9a-fA-F-]{36})\/(poster|strip)\.webp$/))) return thumbRoute(req, m[1]!, m[2] as "poster" | "strip");
         if (p === "/api/health") return json(health());
         if (p === "/api/tv") return json(s.tv.state());
+        if (p === "/api/send-to-tv" && !isTvRequest(req)) return json(await sendToTv.list());
         if (p === "/api/home/approvals") return json(await homeApprovals(s.homeServer ?? s.home?.target ?? (() => null)));
         if (p === "/api/home") return json(s.home?.status() ?? null);
         if (p === "/api/home/index") return homeIndexResponse(req);
@@ -724,6 +730,13 @@ export function createHandler(s: Services) {
           const r = s.serveOnLaunch?.set({ serveOnLaunch: typeof b?.serveOnLaunch === "boolean" ? b.serveOnLaunch : undefined, openAtLogin: typeof b?.openAtLogin === "boolean" ? b.openAtLogin : undefined });
           if (!r) return json({ error: "not available" }, 409);
           return r.ok ? json(r.state) : json({ error: r.error }, 422);
+        }
+        if (p === "/api/send-to-tv" && !isTvRequest(req)) {
+          const b = await readJson(req);
+          const play = parseTvPlay(b);
+          if (!play || typeof b!.tv !== "string" || !b!.tv) return json({ error: "tv, videoId and startS (null or seconds) are required" }, 400);
+          const r = await sendToTv.send(b!.tv, play);
+          return r.ok ? json({ ok: true, name: r.name }) : json({ error: r.error }, r.status);
         }
         if (p === "/api/tv/off") {
           s.tv.stop();

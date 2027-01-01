@@ -31,6 +31,7 @@ import { holdScreenSaver } from "./screenSaver"
 import { OSD_FADE_MS, chapterLine, nextUp, osdVisible, pct } from "./osd"
 import { backdropStill } from "./glow"
 import { LyricsColumn, PlList, WallClock, type ListRow, type LyricsCtl } from "./PlayerParts"
+import { playerOnScreen } from "./sendPoll"
 import { activePlaylist, buttonFaces, entryStart, pressRepeat, pressShuffle, resolveOpen, setActivePlaylist } from "./playlistOps"
 import { libraryOrder } from "./rails"
 import type { Nav } from "./screen"
@@ -603,6 +604,14 @@ export function Player({ videoId, startS, playingFrom, nav, active, step }: Play
     void v.play().catch(() => {})
   }
   E.current.writeResume = writeResume
+  useEffect(() => {
+    // what a Video sent to the TV writes before this Player is replaced (tv-spec 12)
+    const write = () => E.current.writeResume!()
+    playerOnScreen.writeResume = write
+    return () => {
+      if (playerOnScreen.writeResume === write) playerOnScreen.writeResume = null
+    }
+  }, [])
   /** Follow another player's Resume position: seek there without writing it back (TV-8). */
   E.current.adoptTo = (to: number) => seekTo(to, true)
   E.current.say = say

@@ -4,7 +4,7 @@ import type { AudioPreset, AudioState } from "../shared/audio";
 import { pickRandomVideo } from "../shared/random";
 import type { DumpHitDto, SongStudioDto, StudioStateDto } from "../shared/studio";
 import type { VersionInput } from "../shared/lyrics/types";
-import type { ArtistDto, HomeApprovalsDto, TvStateDto,ChapterCreate, ChapterDto, ChapterPatch, FavoriteItem, KeyframeStatusDto, LocalSongCreate, OnboardingDto, ScanDto, SearchResponse, SongDto, SongListDto, VideoDto, VideoPatch } from "../shared/types";
+import type { ArtistDto, HomeApprovalsDto, TvStateDto,ChapterCreate, ChapterDto, ChapterPatch, FavoriteItem, KeyframeStatusDto, LocalSongCreate, OnboardingDto, ScanDto, SearchResponse, SongDto, SongListDto, VideoDto, VideoPatch, SendToTvDto } from "../shared/types";
 import { isUuid } from "../shared/ids";
 import type { HomeStatusDto, HomeSyncDto, HomeTestDto, ServeSettingsDto } from "../shared/types";
 import { navigate, PLAY_PATH, playHref } from "./router";
@@ -55,6 +55,9 @@ export const api = {
   tv: () => get<TvStateDto>("/api/tv"),
   homeApprovals: () => get<HomeApprovalsDto>("/api/home/approvals"),
   homeApprove: (ip: string, allow: boolean, mac: boolean) => post<HomeApprovalsDto>(`/api/home/approvals/${encodeURIComponent(ip)}`, { allow, mac }),
+  /** Send to TV (tv-spec 12): the connected TVs, and "play this on that one now" (`startS` null: Resume). */
+  sendTvs: () => get<SendToTvDto>("/api/send-to-tv"),
+  sendToTv: (tv: string, videoId: string, startS: number | null) => post<{ ok: true; name: string }>("/api/send-to-tv", { tv, videoId, startS }),
   /** This Mac's Home Server (home-server-spec §4.1, §5.1): setting, Test, connect / refresh of the home index. */
   home: () => get<HomeStatusDto | null>("/api/home"),
   setHome: (p: { address?: string | null; self?: boolean }) => post<HomeStatusDto>("/api/home", p),

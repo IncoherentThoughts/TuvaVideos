@@ -164,6 +164,14 @@ _Avoid_: TV client, Tizen app, TV version
 The network listener of the app on any Mac, serving that Mac's library and Copies to Approved devices, at home or over Tailscale. Runs alongside the localhost app over the same library; the localhost app is unchanged. Off at launch unless the Mac is set to serve on launch.
 _Avoid_: TV Server (the former name, before Macs could connect), LAN mode, remote server, second server
 
+**Send to TV**:
+Playing a Video right now on a Connected TV, asked for from a Mac's browser. It starts at the Resume position, or at a given start, and takes over whatever the TV was showing.
+_Avoid_: cast, AirPlay, push, remote play
+
+**Connected TV**:
+An Approved device that is a TV, with the TV app open in front and its library loaded, on this Mac's Library Server or the Home Server's. Only a Connected TV can be sent a Video.
+_Avoid_: online TV, active TV, paired TV
+
 **Home Server**:
 The one Mac whose Library Server the user's other machines stream from (the Mac mini with the library's drive), and the place their Resume positions and Favorites are kept. A TV may use any Library Server; the user's other Macs use only the Home Server. Reached by its Tailscale name, set once on each machine.
 _Avoid_: NAS, main Mac, primary, the server (ambiguous with any Library Server)

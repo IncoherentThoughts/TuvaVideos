@@ -53,6 +53,7 @@ Everything Approved TVs get (tv-spec §2.3), plus:
 | `PUT /api/me/resume`, `PUT /api/me/favorite` | Writes from another machine of the owner's (§6). **As built (#242):** same row shapes as the state answer; `200 { result: "applied" \| "older" \| "unknown" }` (a Video or Chapter the Home Server does not have is `unknown` and dropped from the outbox). |
 | `PUT /api/me/favorites` | **Added (#242):** the first-connect replace (§6.2), `{ favorites: [{ video, startMs, favoritedAt }] }`; writes `favorites.before-home-sync-<date>.json` (`-2`, `-3`… when taken) into its data dir first; answers `{ starred, unstarred, unknown, backup }`. |
 | `GET /api/approvals`, `POST /api/approvals/:ip` | Pending TV approvals and Allow / Deny (§3.2). |
+| `GET /api/tvs`, `POST /api/tvs/:ip/play` | **Added (#363):** Send to TV (tv-spec §12): the TVs connected to this server, and "play this Video on that one now". Answered by the Library Server; a Mac's localhost app calls them for its own `/api/send-to-tv`, translating the Video id by §5.1's matching. |
 | `GET /copy/:id` with `download=1` | The whole file for a Download from the Home Server (§8), Range-resumable. **As built (#246):** Macs only (403 to a TV), 503 `retry-after` while the Copy's Root is unmounted; the index's Copies carry `relPath`. |
 
 Macs never get anything the TV is denied (tv-spec §2.3, "Never exposed").

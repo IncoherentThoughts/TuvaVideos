@@ -398,3 +398,20 @@ export interface ServeSettingsDto {
   /** The LaunchAgent exists. Only offered while Serve on launch is on. */
   openAtLogin: boolean;
 }
+
+/** A connected TV that can be sent a Video (tv-spec 12). */
+export interface SendTvDto {
+  /** Opaque: what `POST /api/send-to-tv` takes as `tv`. */
+  id: string;
+  /** "Samsung TV", "LG TV", "Google TV" or "TV", with the last IP number when two would read the same. */
+  name: string;
+  /** Which Library Server it watches: this Mac's, or the Home Server's. */
+  server: "here" | "home";
+  /** That Mac's computer name. */
+  serverName: string;
+}
+
+/** `GET /api/send-to-tv` (localhost). */
+export interface SendToTvDto {
+  tvs: SendTvDto[];
+}

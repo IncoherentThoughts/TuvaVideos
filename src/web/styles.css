@@ -1240,7 +1240,30 @@ fieldset.chact { margin-top: auto; padding-top: 6px; border: 0; border-top: 1px 
 .controls .chip.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); border-color: var(--accent); }
 /* ---- State dot ---- */
 .stp-head .live.on i { animation: none; }
+/* === send to TV (#364) === */
+/* Over the poster like `.cdl`, in its one free corner (bottom left), above the download strip. */
+.card .card-tv { position: absolute; left: 8px; right: 8px; top: 8px; aspect-ratio: 16 / 9; z-index: 3; pointer-events: none; }
+.card:has(.card-tv) { position: relative; }
+.card-tv .tvb { position: absolute; left: 6px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r-pill); background: var(--scrim-strong); color: var(--on-video); box-shadow: 0 0 0 1px color-mix(in srgb, var(--on-video) 14%, transparent); cursor: pointer; opacity: 0; transition: opacity var(--dur) var(--ease), background var(--dur) var(--ease); }
+.card:hover .card-tv .tvb, .card:focus-within .card-tv .tvb, .card-tv .tvb.on { opacity: 1; pointer-events: auto; }
+.card-tv .tvb:is(:hover, :focus-visible, .on) { background: var(--accent); color: var(--accent-fg); }
+.card-tv .tvb:focus-visible { outline: 2px solid var(--on-video); outline-offset: 1px; }
+@media (hover: none) { .card-tv .tvb { opacity: 1; pointer-events: auto; } }
+/* the dropdown: on the hovered or chosen row; hidden ones are out of the Tab order */
+.r:has(> .tvb) { position: relative; padding-right: 48px; }
+.r > .tvb { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r); color: var(--fg2); visibility: hidden; cursor: pointer; }
+.r:is(:hover, .on, :focus-within) > .tvb, .r > .tvb.on { visibility: visible; }
+.r > .tvb:is(:hover, :focus-visible, .on) { background: var(--accent); color: var(--accent-fg); }
+.np-meta .np-tv { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px solid color-mix(in srgb, var(--fg3) 45%, transparent); color: var(--fg3); background: transparent; cursor: pointer; }
+.np-meta .np-tv:is(:hover, :focus-visible, .on) { color: var(--t6); border-color: color-mix(in srgb, var(--t6) 45%, transparent); }
+.menu.tv-pick { position: fixed; z-index: 1000; min-width: 160px; max-width: calc(100vw - 16px); }
+.menu.tv-pick button { padding: 6px 8px; white-space: nowrap; }
+.toast.tv-toast { z-index: 1001; max-width: calc(100vw - 32px); width: max-content; }
+.toast.tv-toast.bad { border-color: var(--no); }
+.undo-toast ~ .tv-toast { bottom: 72px; }
+
 @media (prefers-reduced-motion: reduce) {
+  .card-tv .tvb { transition: none; }
   .spin, .pbar i.ind, .stp-head .live.on i, .cdl-merging .cdl-strip i, .cdl-adding .cdl-strip i, .dl-fade { animation: none; }
   .pbar i.ind { width: 35%; }
 }

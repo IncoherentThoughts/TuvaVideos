@@ -3,6 +3,7 @@
 import type { ChapterDto, VideoDto } from "../shared/types";
 import { Link, playHref } from "./router";
 import { StripFrame } from "./Timeline";
+import { SendToTvButton } from "./sendToTv";
 import { AvailabilityIcon, FavoriteBadge, HomeMark, NotHereMark, Poster, fmtDuration } from "./ui";
 import { isNotHere, isOnHome } from "../shared/presence";
 
@@ -12,7 +13,7 @@ export function ChapterCard({ video: v, chapter: c, onOpen }: { video: VideoDto;
   const onHome = isOnHome(v);
   const pos = v.durationS ? Math.min(100, Math.max(0, (c.startS / v.durationS) * 100)) : 0;
   return (
-    <Link href={playHref(v.id, c.startS)} class={`card favch${notHere ? " nothere" : ""}${onHome ? " onhome" : ""}`} data-item="" data-id={c.id} data-fav-kind="chapter" onClickCapture={onOpen}>
+    <Link href={playHref(v.id, c.startS)} class={`card favch${notHere ? " nothere" : ""}${onHome ? " onhome" : ""}`} data-item="" data-id={c.id} data-fav-kind="chapter" onClickCapture={(e: MouseEvent) => !(e.target as Element).closest?.(".tvb") && onOpen()}>
       {v.thumbnail?.strip && v.durationS ? (
         <div class={`thumb${v.available || onHome ? "" : " unavail"}`}>
           <StripFrame video={v} t={c.startS} width="100%" />
@@ -22,6 +23,9 @@ export function ChapterCard({ video: v, chapter: c, onOpen }: { video: VideoDto;
       )}
       {notHere && <NotHereMark />}
       {onHome && <HomeMark server={v.home?.server} />}
+      <div class="card-tv">
+        <SendToTvButton video={v} class="tvb" at={() => c.startS} />
+      </div>
       <div class="posbar" title={`${fmtDuration(c.startS)} of ${fmtDuration(v.durationS)}`}>
         <i style={{ width: `${pos}%` }} />
         <b style={{ left: `${pos}%` }} />

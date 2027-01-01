@@ -317,3 +317,21 @@ describe("the Keyframe index poll", () => {
     expect(server.asked).toEqual([]);
   });
 });
+
+describe("hold (Send to TV: the Video went on elsewhere)", () => {
+  test("a load still on its way does not start; the next play ends it", async () => {
+    const { el, session } = rig(WEB_SETTINGS);
+    session.attach({ copyId: 1, at: 5, play: true, src: "/a" });
+    session.hold();
+    el.metadata(100);
+    await flush();
+    expect(el.paused).toBe(true);
+    expect(el.calls).not.toContain("play");
+    session.attach({ copyId: 2, at: 5, play: true, src: "/b" });
+    expect(session.pending.play).toBe(false);
+    await el.play();
+    await flush();
+    session.attach({ copyId: 1, at: 5, play: true, src: "/a" });
+    expect(session.pending.play).toBe(true);
+  });
+});

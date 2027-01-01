@@ -214,7 +214,12 @@ select.chip { appearance: none; -webkit-appearance: none; background: var(--bg2)
 .artcard .nm-edit { display: flex; flex: 1 1 100%; flex-direction: column; gap: 4px; }
 .artcard .nm-in { font: inherit; width: 100%; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--r); padding: 0 6px; outline: none; }
 .artcard .acts { display: flex; align-items: center; gap: 8px; }
-.artcard .acts:not(:empty) { margin-top: 8px; }
+.artcard .acts:has(> .rowacts) { margin-top: 8px; }
+/* Until opened, the button sits over the poster on hover or focus, so the cards look like the Library's. */
+.card.artcard { position: relative; }
+.artcard .acts > .btn { position: absolute; right: 14px; top: 14px; z-index: 1; background: var(--scrim-strong); color: var(--on-video); opacity: 0; transition: opacity var(--dur) var(--ease); }
+.artcard:is(:hover, :focus-within) .acts > .btn { opacity: 1; }
+@media (hover: none) { .artcard .acts > .btn { opacity: 1; } }
 .merge { position: absolute; right: 10px; top: calc(100% - 4px); width: 360px; background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: 0 14px 40px var(--shadow); padding: 10px; z-index: 10; }
 .merge input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 10px; outline: none; }
 .merge input:focus { border-color: var(--accent); }
@@ -1263,7 +1268,7 @@ fieldset.chact { margin-top: auto; padding-top: 6px; border: 0; border-top: 1px 
 .undo-toast ~ .tv-toast { bottom: 72px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .card-tv .tvb { transition: none; }
+  .card-tv .tvb, .artcard .acts > .btn { transition: none; }
   .spin, .pbar i.ind, .stp-head .live.on i, .cdl-merging .cdl-strip i, .cdl-adding .cdl-strip i, .dl-fade { animation: none; }
   .pbar i.ind { width: 35%; }
 }

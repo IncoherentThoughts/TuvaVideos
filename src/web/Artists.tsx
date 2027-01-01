@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { libraryQuery, defaultLibraryState } from "../shared/libraryView";
 import {
-  ARTIST_KINDS, ARTIST_SORTS, artistsQuery, cmpNullsLast, cmpText, nameMatches, naturalDir, parseArtistsSearch, type ArtistSort, type ArtistsState,
+  ARTIST_KINDS, ARTIST_SORTS, artistTotals, artistsQuery, naturalDir, parseArtistsSearch, viewArtists, type ArtistSort, type ArtistsState,
 } from "../shared/listView";
 import type { ArtistDto, VideoDto } from "../shared/types";
 import { NameFilter, SortControls } from "./ListControls";
@@ -9,29 +9,13 @@ import { api, apiError, loadArtists, reloadAll, useStore } from "./data";
 import { RowActions, useRowRoles } from "./ProposedRows";
 import { focusOnMount } from "./focus";
 import { navigate } from "./router";
+import { useRestoreScroll } from "./scrollKeep";
+import { sortKeysOf } from "./sortHold";
 import { Poster, ProposedMark } from "./ui";
+import { useWindowed } from "./windowed";
 
-const SORT_LABEL: Record<ArtistSort, string> = { name: "Name", videos: "Videos", added: "Latest Video" };
+const SORT_LABEL: Record<ArtistSort, string> = { views: "Views", added: "Date added", name: "Name", duration: "Duration", played: "Last played", videos: "Videos" };
 const KIND_LABEL = { all: "All", archive: "Archive", local: "Local" } as const;
-
-/** Filter and order the Artists for the page. `videos` supplies the date of each Artist's newest Video. */
-export function viewArtists(artists: ArtistDto[], st: ArtistsState, videos: VideoDto[] | null): ArtistDto[] {
-  const byId = new Map((videos ?? []).map((v) => [v.id, v]));
-  const added = (a: ArtistDto) => {
-    const v = a.posterVideoId != null ? byId.get(a.posterVideoId) : undefined;
-    return v ? (v.addedAt ?? v.createdAt) : null;
-  };
-  const sign = st.dir === "asc" ? 1 : -1;
-  const out = artists.filter((a) => (st.kind === "all" || (st.kind === "local") === a.local) && nameMatches(st.q, a.name, a.nameLatin));
-  out.sort((x, y) => {
-    let c = 0;
-    if (st.sort === "videos") c = sign * (x.videoCount - y.videoCount);
-    else if (st.sort === "added") c = cmpNullsLast(added(x), added(y), sign);
-    else c = sign * cmpText(x.name, y.name);
-    return c || cmpText(x.name, y.name);
-  });
-  return out;
-}
 
 /** Click the name of a Local Artist to fix its spelling; Enter saves, Esc cancels. */
 function NameField({ a }: { a: ArtistDto }) {
@@ -86,14 +70,12 @@ function NameField({ a }: { a: ArtistDto }) {
   );
 }
 
-function ArtistRow({ a, open, setOpen }: { a: ArtistDto; open: boolean; setOpen: (v: boolean) => void }) {
-  const { videos } = useStore();
+function ArtistCard({ a, poster, views, open, setOpen }: { a: ArtistDto; poster: VideoDto | undefined; views: number; open: boolean; setOpen: (v: boolean) => void }) {
   const roles = useRowRoles();
-  const poster = useMemo(() => videos?.find((v) => v.id === a.posterVideoId), [videos, a.posterVideoId]);
   const go = () => navigate(`/${libraryQuery({ ...defaultLibraryState(), artists: [a.name] })}`);
   return (
     <div
-      class="arow"
+      class="card artcard"
       data-item=""
       data-id={a.id}
       tabIndex={0}
@@ -104,15 +86,14 @@ function ArtistRow({ a, open, setOpen }: { a: ArtistDto; open: boolean; setOpen:
       }}
     >
       {poster ? <Poster video={poster} /> : <div class="thumb ph" />}
-      <div>
-        <div class="nm">
-          <NameField a={a} />
-          {a.local && <span class="tag local" title="Created here; the archive has no row for this Artist">local</span>}
-          {a.proposed && <ProposedMark />}
-        </div>
-        <div class="cnt">
-          {a.videoCount} Video{a.videoCount === 1 ? "" : "s"}
-        </div>
+      <div class="ttl">
+        <NameField a={a} />
+        {a.local && <span class="tag local" title="Created here; the archive has no row for this Artist">local</span>}
+        {a.proposed && <ProposedMark />}
+      </div>
+      <div class="meta">
+        <span>{a.videoCount} Video{a.videoCount === 1 ? "" : "s"}</span>
+        <span>{views} view{views === 1 ? "" : "s"}</span>
       </div>
       <div class="acts">
         {/* Repoint replaces merge (sharing-spec §4.6); the Proposed and Expose controls by role (§7.5). Read on open. */}
@@ -141,13 +122,17 @@ export function Artists({ search }: { search: string }) {
   const [openId, setOpenId] = useState<string | null>(null);
   useEffect(() => void loadArtists(), []);
   const st = useMemo(() => parseArtistsSearch(search), [search]);
-  const shown = useMemo(() => (artists ? viewArtists(artists, st, videos) : []), [artists, videos, st]);
+  // Most sorts add up the Videos, so the grid waits for them as well as for the Artists.
+  const ready = artists !== null && videos !== null;
+  const shown = useMemo(() => (artists && videos ? viewArtists(artists, st, videos, sortKeysOf) : []), [artists, videos, st]);
+  const byId = useMemo(() => new Map((videos ?? []).map((v) => [v.id, v])), [videos]);
+  const totals = useMemo(() => artistTotals(videos ?? []), [videos]);
+  const { limit, sentinel } = useWindowed(search, shown.length);
+  useRestoreScroll(ready);
   const go = (patch: Partial<ArtistsState>) => navigate(`/artists${artistsQuery({ ...st, ...patch })}`, { replace: true });
   return (
     <div class="page">
       <div class="controls" role="toolbar" aria-label="Artist filters">
-        <NameFilter value={st.q} onChange={(q) => go({ q })} placeholder="Filter by name" label="Filter Artists by name" />
-        <span class="sep" />
         <span class="cgroup" role="group">
           {ARTIST_KINDS.map((k) => (
             <button key={k} class={`chip${st.kind === k ? " on" : ""}`} aria-pressed={st.kind === k} onClick={() => go({ kind: k })} title={k === "archive" ? "Artists from the archive" : k === "local" ? "Local Artists, created here" : undefined}>
@@ -156,23 +141,35 @@ export function Artists({ search }: { search: string }) {
           ))}
         </span>
         <span class="sep" />
+        <NameFilter value={st.q} onChange={(q) => go({ q })} placeholder="Filter by name" label="Filter Artists by name" />
+        <span class="sep" />
         <SortControls sorts={ARTIST_SORTS} labels={SORT_LABEL} sort={st.sort} dir={st.dir} onSort={(sort) => go({ sort, dir: naturalDir(sort) })} onDir={(dir) => go({ dir })} />
-        <span class="count">{artists ? `${shown.length} of ${artists.length} Artist${artists.length === 1 ? "" : "s"}` : "loading…"}</span>
+        <span class="cend">
+          <span class="count">{ready ? `${shown.length} of ${artists.length} Artist${artists.length === 1 ? "" : "s"}` : "loading…"}</span>
+        </span>
       </div>
       {artists && artists.length === 0 && (
         <div class="empty-state">No Artists are assigned to a Video yet. Artists are set from the Now playing header (ticket #24) or arrive with the archive import.</div>
       )}
-      {artists && artists.length > 0 && shown.length === 0 && (
+      {ready && artists.length > 0 && shown.length === 0 && (
         <div class="empty-state">
           No Artists match these filters.{" "}
           <button class="linkbtn" onClick={() => navigate("/artists", { replace: true })}>Clear them</button>
         </div>
       )}
-      <div class="alist">
-        {shown.map((a) => (
-          <ArtistRow key={a.id} a={a} open={openId === a.id} setOpen={(v) => setOpenId(v ? a.id : null)} />
+      <div class="wall">
+        {shown.slice(0, limit).map((a) => (
+          <ArtistCard
+            key={a.id}
+            a={a}
+            poster={a.posterVideoId != null ? byId.get(a.posterVideoId) : undefined}
+            views={totals.get(a.id)?.views ?? 0}
+            open={openId === a.id}
+            setOpen={(v) => setOpenId(v ? a.id : null)}
+          />
         ))}
       </div>
+      <div ref={sentinel} class="wall-more" aria-hidden="true" />
     </div>
   );
 }

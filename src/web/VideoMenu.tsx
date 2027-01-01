@@ -33,7 +33,7 @@ export function VideoMenu() {
       if (!el) return;
       e.preventDefault();
       setErr(null);
-      setOpen({ id: el.dataset.id!, x: e.clientX, y: e.clientY, grid: !!el.closest(".wall") });
+      setOpen({ id: el.dataset.id!, x: e.clientX, y: e.clientY, grid: !!el.closest(".wall:not(.favwall)") });
     };
     const close = () => setOpen(null);
     const onDown = (e: MouseEvent) => {

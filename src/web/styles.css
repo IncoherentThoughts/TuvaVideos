@@ -184,20 +184,15 @@ select.chip { appearance: none; -webkit-appearance: none; background: var(--bg2)
 .empty-state { padding: 60px 0; text-align: center; color: var(--fg2); }
 
 /* ---- favorites ---- */
-.flist { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 2px 24px; align-content: start; }
-.frow { display: grid; grid-template-columns: 140px 1fr auto; gap: 16px; align-items: center; padding: 8px 10px; border-radius: var(--r-lg); outline-offset: -2px; }
-.frow:hover, .frow:focus-visible { background: var(--bg2); }
-.frow .body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.frow .ttl { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.frow .sub { color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.frow .right { display: flex; align-items: center; gap: 12px; font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--fg2); }
-.frow.chapter { grid-template-columns: 112px 1fr auto; padding-top: 6px; padding-bottom: 6px; }
-.frow.chapter .ttl { font-weight: 500; }
-.frow .kindmark { font-family: var(--font-mono); font-size: var(--fs-2xs); color: var(--fg3); }
+/* A Favorite Chapter's card (ChapterCard.tsx): the strip frame fills the 16:9 box, cropped like a poster. */
+.card.favch .thumb { display: flex; align-items: center; }
+.card.favch .thumb .tl-sprite { flex: none; border-radius: 0; box-shadow: none; }
+.card.favch .thumb.unavail .tl-sprite { filter: grayscale(1) brightness(.5); }
+.card.favch .sub { color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.favch .posbar { margin-top: 8px; }
 .posbar { position: relative; height: 4px; margin-top: 4px; background: var(--bg3); border-radius: var(--r-sm); }
 .posbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: var(--r-sm); }
 .posbar b { position: absolute; top: -3px; width: 4px; height: 10px; margin-left: -2px; background: var(--t3); border-radius: var(--r-sm); }
-.thumbcol { min-width: 0; }
 
 /* ---- artists ---- */
 .alist { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 2px 24px; }
@@ -205,16 +200,21 @@ select.chip { appearance: none; -webkit-appearance: none; background: var(--bg2)
 .arow:hover, .arow:focus-visible { background: var(--bg2); }
 .arow .nm { font-weight: 500; font-size: var(--fs-md); display: flex; align-items: center; gap: 8px; min-width: 0; }
 .arow .nm-text { font: inherit; color: inherit; text-align: left; }
-.arow .nm-text.editable { cursor: text; border-radius: var(--r); padding: 0 4px; margin: 0 -4px; }
-.arow .nm-text.editable:hover { background: var(--bg3); }
-.arow .nm-in { font: inherit; font-weight: 500; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--r); padding: 0 6px; outline: none; min-width: 220px; }
-.arow .nm-edit { display: inline-flex; flex-direction: column; gap: 4px; }
 .arow > div:nth-child(2) { min-width: 0; }
 .arow .cnt { color: var(--fg2); font-family: var(--font-mono); font-size: var(--fs-sm); margin-top: 4px; }
 .arow .nm .en { font-weight: 400; color: var(--fg2); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .arow.song .nm-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .arow .lyr-mark { color: var(--t3); }
-.arow .acts { display: flex; align-items: center; gap: 8px; }
+/* An Artist's card: the name wraps with its marks and is edited in place; the actions sit under the counts. */
+.card.artcard { cursor: pointer; }
+.card.artcard .ttl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.artcard .nm-text { font: inherit; color: inherit; text-align: left; min-width: 0; overflow-wrap: anywhere; }
+.artcard .nm-text.editable { cursor: text; border-radius: var(--r); padding: 0 4px; margin: 0 -4px; }
+.artcard .nm-text.editable:hover { background: var(--bg3); }
+.artcard .nm-edit { display: flex; flex: 1 1 100%; flex-direction: column; gap: 4px; }
+.artcard .nm-in { font: inherit; width: 100%; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--r); padding: 0 6px; outline: none; }
+.artcard .acts { display: flex; align-items: center; gap: 8px; }
+.artcard .acts:not(:empty) { margin-top: 8px; }
 .merge { position: absolute; right: 10px; top: calc(100% - 4px); width: 360px; background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: 0 14px 40px var(--shadow); padding: 10px; z-index: 10; }
 .merge input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 10px; outline: none; }
 .merge input:focus { border-color: var(--accent); }
@@ -1146,16 +1146,16 @@ dialog.dl .btn.primary { font-weight: 500; }
 .stp-sec h5 .nm::first-letter, .dd h5::first-letter { text-transform: uppercase; }
 .stp-sec h5 .nm { text-transform: lowercase; }
 /* ---- type scale: 12 / 14 / 16 / 20 / 24 ---- */
-:is(.tag, .cbtn, .card .why, .card .meta, .controls .count, .np-titlerow .from, .ctl .clock, .ctl .rate, .ctl .ablbl, .chtime, .chsong, .chconfirm, .stpanel, .frow .right, .arow .cnt, .dd-head, .r .by, .r .sn, .pill, .relocate-pop .row, .edit-notice, .scan, .btn.small) { font-size: var(--fs-sm); }
-:is(.tags.spec .tag, .thumb .dur, .chbtn, .r .typ, .dd h5, .stp-sec h5, .frow .kindmark, .chpills .pill, .lyr .ln) { font-size: var(--fs-2xs); }
+:is(.tag, .cbtn, .card .why, .card .meta, .controls .count, .np-titlerow .from, .ctl .clock, .ctl .rate, .ctl .ablbl, .chtime, .chsong, .chconfirm, .stpanel, .arow .cnt, .dd-head, .r .by, .r .sn, .pill, .relocate-pop .row, .edit-notice, .scan, .btn.small) { font-size: var(--fs-sm); }
+:is(.tags.spec .tag, .thumb .dur, .chbtn, .r .typ, .dd h5, .stp-sec h5, .chpills .pill, .lyr .ln) { font-size: var(--fs-2xs); }
 :is(.tag .sugmark, .tag .propmark, .cbtn kbd) { font-size: var(--fs-sm); }
 :is(.np-meta, .arow .nm, .drawer .hd .ttl, .latin, .stpanel .kv, .stpanel .cp) { font-size: 1em; }
 .overlay h3 { font-size: var(--fs-lg); }
 .np-titlerow h1 { font-size: var(--fs-xl); }
 /* ---- monospace: data only ---- */
-:is(.controls .count, .np-titlerow .from, .arow .cnt, .card .why .k, .scan, .dd-head .n, .r .typ, .frow .kindmark, .tags.spec .tag, .ctl .repmode) { font-family: var(--font-ui) !important; }
+:is(.controls .count, .np-titlerow .from, .arow .cnt, .card .why .k, .scan, .dd-head .n, .r .typ, .tags.spec .tag, .ctl .repmode) { font-family: var(--font-ui) !important; }
 /* ---- radius ---- */
-:is(.cbtn, .ib, .chbtn, .stp-sec, .st-row, .st-main, .merge .opt, .tl-sprite, .arow .nm-in, .chtime-in, .chtitle-in, .brand, .brand img) { border-radius: var(--r); }
+:is(.cbtn, .ib, .chbtn, .stp-sec, .st-row, .st-main, .merge .opt, .tl-sprite, .artcard .nm-in, .chtime-in, .chtitle-in, .brand, .brand img) { border-radius: var(--r); }
 :is(kbd, .thumb .dur, .chtime, .sugmark, mark, .stpanel .tp) { border-radius: var(--r-sm); }
 :is(.pill, .fpill, .st-badge, .st-offer) { border-radius: var(--r); }
 /* ---- accent use ---- */
@@ -1238,10 +1238,7 @@ fieldset.chact { margin-top: auto; padding-top: 6px; border: 0; border-top: 1px 
 .controls :is(.chip, .btn.small) { height: 32px; padding-top: 0; padding-bottom: 0; line-height: 30px; }
 .controls .chip.dir { width: 32px; padding: 0; }
 .controls .chip.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); border-color: var(--accent); }
-/* ---- Favorites rows, State dot ---- */
-.frow .ttl { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.3; }
-.frow .body .tags { flex-wrap: nowrap; overflow: hidden; }
-.flist { grid-template-columns: repeat(auto-fill, minmax(600px, 1fr)); }
+/* ---- State dot ---- */
 .stp-head .live.on i { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .spin, .pbar i.ind, .stp-head .live.on i, .cdl-merging .cdl-strip i, .cdl-adding .cdl-strip i, .dl-fade { animation: none; }

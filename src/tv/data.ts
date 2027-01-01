@@ -5,6 +5,12 @@ import { readBusy } from "../shared/liveQuality"
 import type { LiveAnswer } from "../shared/playback/ports"
 import type { ArtistDto, ChapterDto, FavoriteItem, KeyframeStatusDto, SearchResponse, SongDto, SongListDto, VideoDto } from "../shared/types"
 
+/** A Video sent from a Mac to play now; `startS` null: its Resume position. */
+export interface TvPlay {
+  videoId: string
+  startS: number | null
+}
+
 export interface TuvaTvShell {
   base: string
   keys?: unknown
@@ -108,6 +114,8 @@ async function liveAnswer(path: string): Promise<LiveAnswer> {
 
 export const api = {
   liveAnswer,
+  /** Send to TV (tv-spec 12): held by the server until a Video is sent, at most 25 s. */
+  next: (signal: AbortSignal) => get<{ play: TvPlay | null }>("/api/tv/next", signal),
   health: () => get<{ drive?: "mounted" | "unmounted"; name?: string }>("/api/health"),
   videos: () => get<VideoDto[]>("/api/videos"),
   artists: () => get<ArtistDto[]>("/api/artists"),

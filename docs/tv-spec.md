@@ -67,6 +67,7 @@ A **fixed list reusing the localhost handlers**; anything not on it is a **404**
 |---|---|
 | **Reads** (Approved TVs) | `/api/videos`, `/api/videos/:id`, `/api/videos/:id/chapters`, `/api/videos/:id/audio`, `/api/audio-presets`, `/api/artists`, `/api/songs`, `/api/songs/:uuid`, `/api/favorites`, `/api/search`, `/api/copies/:id`, `/api/copies/:id/keyframes`, `/copy/:id`, `/thumbs/:id/{poster,strip}.webp` |
 | **Writes** (Approved TVs) | `POST /api/videos/:id/resume`, `POST /api/videos/:id/view` |
+| **Send to TV** (§12) | `GET /api/tv/next` (Approved TVs only, 403 to a Mac); `GET /api/tvs`, `POST /api/tvs/:ip/play` (Approved Macs only). All three are answered by the Library Server itself |
 | **TV-only** | the TV UI files (`/`, `/tv.js`, `/tv.css`, `/olchey.svg`, §4.1) and the Live remux streams (`/live/:copyId/index.m3u8`, `/live/:copyId/seg*.ts`, §3.4) |
 
 Never exposed: Studio, Rescan, Roots, scan progress, every PATCH/PUT/DELETE, merges, screenshots, loop, reveal, choose-file, relocate, `/copy/:id/pcm`, quit, favorites toggling, audio preset writes.
@@ -398,3 +399,35 @@ Decided out of the TV build, kept as the next tickets when wanted:
 - Video transcoding of any kind (reversed by ADR 0012: the Live stream re-encodes); tone-mapping; frame-rate conversion (except the Live stream's encode mode capping at 60 fps); AVPlay.
 - Voice search; a typed-letter jump list; Tracks and Albums in TV search.
 - Multiple TVs playing at once as a designed case (each Approved TV works; nothing arbitrates).
+
+---
+
+## 12. Send to TV (#363)
+
+Play a Video right now on a TV that has the TV app open, from a Mac. This section is the contract the browser's button (#364) is built on.
+
+### 12.1 Connected TV
+
+An Approved device of `kind = 'tv'` whose TV app holds `GET /api/tv/next` open, or whose last one ended within 5 s. Approved, or "made a request in the last 60 s" (§2.4), is not enough.
+
+### 12.2 The long poll and the Macs' routes
+
+- `GET /api/tv/next` (Approved TVs; 403 to a Mac): held up to 25 s, then `{ play: null }`; answers `{ play: { videoId, startS: number | null } }` as soon as a Video is sent. A second poll from the same TV releases the older one (`{ play: null }`) and the newest gets the send. A send that arrives between two polls waits for the next one; the newest wins, and it is dropped after 10 s. Nothing is persisted. A hang-up, Remove, or the Library Server turning off releases the poll. It does not count as the TV talking (§2.4, `last_seen_at`) and is not in the request log unless refused. `HEAD` answers `{ play: null }` at once.
+- `GET /api/tvs` (Approved Macs): `{ server, tvs: [{ ip, model }] }`, this server's name and its connected TVs.
+- `POST /api/tvs/:ip/play` `{ videoId, startS }` (Approved Macs): 200 `{ ok: true }`; 400 bad input; 404 unknown Video; 409 `{ error }` when the TV is no longer connected or this server has no playable Copy (not there, or its drive unplugged). A playable Copy is any Copy, not Missing, on an Available Root: one the TV cannot play as-is goes as a Live stream (§3.2).
+
+### 12.3 Localhost routes
+
+For the browser; never answered for a request the Library Server passed in.
+
+- `GET /api/send-to-tv` → `{ tvs: [{ id, name, server: "here" | "home", serverName }] }` (`SendToTvDto`): this Mac's connected TVs, and those of its Home Server when one is set (asked through `/api/tvs`, given 2 s; unreachable adds none). `id` is opaque. `name` is "Samsung TV", "LG TV", "Google TV" or "TV" from the model, with the last number of the IP added only when two would read the same.
+- `POST /api/send-to-tv` `{ tv: id, videoId, startS }` → 200 `{ ok: true, name }`; 409 `{ error }` (TV gone, no playable Copy on its server, Home Server not answering); 404 unknown Video; 400 bad input (`startS` is null or a finite number ≥ 0).
+- For a Home Server TV the Video id is translated to the Home Server's id by the stored home index matching (home-server-spec §5.1: `id`, `youtube_id`, `content_hash`; a `home_video` row keeps its id).
+
+### 12.4 The TV app
+
+- Polls only while the library is loaded and the app is in front (`visibilityState`), so a connected TV is one that can play. Errors back off 1 s, 2 s, … up to 15 s; a 404 (an older server) waits 5 minutes.
+- A sent Video opens the Player at `startS` (null: the Resume position) over any screen or the pane; Back returns to where the TV was. Over a Player, the Resume position of the Video playing is written (none inside a Playlist, §6.7) and the new Player takes its place, so Back goes where it would have. A running Playlist ends. Playing from is library order.
+- A Video the loaded library does not have makes the app read the library again first.
+- No key press is needed to start: the TV platforms allow it (the Google TV shell sets `setMediaPlaybackRequiresUserGesture(false)`). No shell changes.
+- Not yet verified on hardware: a send while the TV's own screensaver is up. A shell the screensaver stops or hides is not connected meanwhile.

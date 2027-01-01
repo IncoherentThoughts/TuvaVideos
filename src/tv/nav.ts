@@ -38,4 +38,13 @@ export function replaceTop(stack: readonly Entry[], e: Entry): Entry[] {
   return [...stack.slice(0, -1), e]
 }
 
+/**
+ * Send to TV (docs/tv-spec.md 12): the stack once a sent Video opens. Over any other screen it is pushed, so Back returns
+ * there; over a Player it takes its place (a new entry, so it mounts afresh) and Back goes where it would have.
+ */
+export function openSent(stack: readonly Entry[], route: Extract<Route, { kind: "player" }>): Entry[] {
+  const t = stack[stack.length - 1]!
+  return t.route.kind === "player" ? replaceTop(stack, makeEntry(route, t.fromPane)) : push(stack, makeEntry(route))
+}
+
 export const top = (stack: readonly Entry[]): Entry => stack[stack.length - 1]!

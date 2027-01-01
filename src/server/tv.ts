@@ -13,6 +13,7 @@ import { markMacRequest, markTvRequest, withTvProfile } from "./tvRequest";
 import { excludeNotHere, matchTvRoute, notHereVideoIds, stripPaths, tvListOf } from "./tvRoutes";
 import type { TvBundle } from "./web";
 import type { LiveStreams } from "./live/streams";
+import { parseTvPlay, TvSends, type TvPlay, type TvSendTimes } from "./tvSend";
 import type { ApprovedDeviceDto, PendingDeviceDto, TvStateDto } from "../shared/types";
 import { profileForModel, TV_PROFILE, type PlaybackProfile } from "../shared/playbackProfile";
 import { appVersion, computerName, healthBody, LIBRARY_SERVER_NAME } from "./libraryServerHealth";
@@ -128,6 +129,7 @@ export class TvServer {
   private stopHooks: (() => void)[] = [];
   private live: Pick<LiveStreams, "serve"> | null = null;
   private startHooks: (() => void)[] = [];
+  private sends: TvSends;
 
   constructor(
     private deps: {
@@ -141,8 +143,12 @@ export class TvServer {
       tailscale?: Pick<TailscaleCheck, "check">;
       /** Also look up loopback and this Mac's LAN addresses (needs `tvLoopback`): a stubbed CLI between two test machines. */
       tailscaleOwn?: boolean;
+      /** Send to TV's timings, shortened by tests. */
+      sendTimes?: Partial<TvSendTimes>;
     },
-  ) {}
+  ) {
+    this.sends = new TvSends(deps.sendTimes);
+  }
 
   /** An address that may be approved and served: not this machine's own (unless `tvLoopback`). */
   private mayBeTv(ip: string): boolean {
@@ -212,6 +218,7 @@ export class TvServer {
   /** A hard stop: the listener closes and every open stream is cut. */
   stop() {
     if (!this.server) return;
+    this.sends.clear(); // answers the held polls, so none is left waiting
     this.server.stop(true);
     this.server = null;
     this.pending.clear();
@@ -351,6 +358,7 @@ export class TvServer {
     const r = this.deps.db.query("DELETE FROM approved_device WHERE ip = ?").run(ip);
     this.denied.delete(ip);
     this.seenWritten.delete(ip);
+    this.sends.release(ip);
     if (this.activity?.ip === ip) this.activity = null;
     return r.changes > 0;
   }
@@ -370,6 +378,47 @@ export class TvServer {
     };
   }
 
+  // ---- Send to TV (tv-spec 12) ----
+
+  /** The Approved TVs whose TV app holds `/api/tv/next` open, or did a moment ago. */
+  connectedTvs(): { ip: string; model: string | null }[] {
+    if (!this.server) return [];
+    return this.approved()
+      .filter((d) => d.kind === "tv" && this.mayBeTv(d.ip) && this.sends.connected(d.ip))
+      .map((d) => ({ ip: d.ip, model: d.model }));
+  }
+
+  /** Play a Video on the connected TV at `ip` now; 404 unknown Video, 409 TV gone or nothing here to play. */
+  play(ip: string, play: TvPlay): { ok: true } | { ok: false; status: number; error: string } {
+    const { db, roots } = this.deps;
+    ip = normalizeIp(ip.trim());
+    if (!db.query("SELECT 1 FROM videos WHERE id = ?").get(play.videoId)) return { ok: false, status: 404, error: "No such Video" };
+    const gone = { ok: false as const, status: 409, error: "That TV is no longer connected" };
+    if (!this.connectedTvs().some((t) => t.ip === ip)) return gone;
+    const here = db.query("SELECT root_id FROM copy WHERE video_id = ? AND missing_since IS NULL").all(play.videoId) as { root_id: number }[];
+    if (!here.some((c) => roots?.isAvailable(c.root_id) ?? true)) {
+      return { ok: false, status: 409, error: here.length ? `The drive with this Video is not connected to ${computerName()}` : `This Video is not on ${computerName()}` };
+    }
+    if (!this.sends.send(ip, play)) return gone;
+    log(`Library Server: play ${play.videoId} on the TV at ${ip}`);
+    return { ok: true };
+  }
+
+  /** `GET /api/tvs` and `POST /api/tvs/:ip/play`, for Approved Macs whose Home Server this is. */
+  private async macTvs(req: Request, path: string): Promise<Response> {
+    if (req.method !== "POST") return json({ server: computerName(), tvs: this.connectedTvs() });
+    const body = parseTvPlay(await req.json().catch(() => null));
+    if (!body) return json({ error: "videoId and startS (null or seconds) are required" }, 400);
+    let ip: string;
+    try {
+      ip = decodeURIComponent(path.slice("/api/tvs/".length, -"/play".length));
+    } catch {
+      return json({ error: "bad address" }, 400);
+    }
+    const r = this.play(ip, body);
+    return r.ok ? json({ ok: true }) : json({ error: r.error }, r.status);
+  }
+
   // ---- requests ----
 
   /**
@@ -380,6 +429,8 @@ export class TvServer {
   private trace(ip: string, req: Request, status: number, reason: string | null) {
     const now = Date.now();
     const path = new URL(req.url).pathname;
+    // Send to TV's poll asks all the time: it must not hide how long the TV app had been quiet
+    if (path === "/api/tv/next" && status !== 403) return;
     const quietS = this.lastAt.has(ip) ? Math.round((now - this.lastAt.get(ip)!) / 1000) : null;
     this.lastAt.set(ip, now);
     if (status === 403) {
@@ -405,6 +456,8 @@ export class TvServer {
     }
     // a changed model is stored at once: the Playback profile of the header-less requests that follow depends on it
     if (model) db.query("UPDATE approved_device SET model = ? WHERE ip = ? AND model IS NOT ?").run(model, ip, model);
+    // a Mac asking for the connected TVs (Send to TV) is seen, not "talking", like its approvals poll below
+    if (path === "/api/tvs" || path.startsWith("/api/tvs/")) return;
     // a Mac polling its approvals (every 5 s, §3.2) is seen, not "talking": the button keeps its own state
     // the same for its home index fetches (§5.1) and the posters of the Home Server's own Videos (§5.2)
     if (path === "/api/approvals" || path.startsWith("/api/approvals/") || path === "/api/home/index" || path.startsWith("/api/me/") || (path.startsWith("/thumbs/") && this.kindOf(ip) === "mac")) return;
@@ -501,11 +554,18 @@ export class TvServer {
       return json({ error: "approve" }, 403);
     }
     if (mac != null && this.kindOf(ip) === "tv") await this.askForMac(ip, mac);
-    this.touch(ip, model, path);
+    // Send to TV's poll is not the TV "talking": an idle TV holds it all day
+    if (route.kind !== "tv") this.touch(ip, model, path);
 
     if (route.kind === "approvals") return this.approvals(req, ip, path);
     // §2.3: the home index is for Approved Macs only
     if (route.kind === "mac" && this.kindOf(ip) !== "mac") return json({ error: "Approved Macs only" }, 403);
+    if (route.kind === "tv") {
+      if (this.kindOf(ip) !== "tv") return json({ error: "TVs only" }, 403);
+      // a HEAD carries no answer, so it must not take the send
+      return json({ play: req.method === "HEAD" ? null : await this.sends.poll(ip, req.signal) });
+    }
+    if (path === "/api/tvs" || path.startsWith("/api/tvs/")) return this.macTvs(req, path);
     if (route.kind === "ui") return this.ui(path);
     const profile = this.profileOf(ip, model);
     if (route.kind === "live") return this.live ? this.live.serve(req, ip, this.activity?.model ?? ip, profile) : json({ error: "Live streams are not set up" }, 404);

@@ -18,6 +18,7 @@ import { keepEntry, navigate, playHref } from "./router";
 import { AcceptAll, HeaderFields, HeaderTitle } from "./HeaderEdit";
 import { LyricsReader } from "./Lyrics";
 import { RelocateButton } from "./Relocate";
+import { SendToTvButton } from "./sendToTv";
 import { FavoriteBadge, UnsharedMark, WhereIcon, fmtDuration, CloseIcon } from "./ui";
 import { AudioPanel } from "./AudioPanel";
 import { DeleteVideoDialog } from "./DeleteVideo";
@@ -519,6 +520,10 @@ function NowPlaying({ videoId, t, lyrics, lyricsVersion, entry: addressEntry, sc
               <FavoriteBadge off={!v.favoritedAt} />
             </button>
             {gated(<RelocateButton video={v} onChange={setV} />)}
+            {!notHere && (
+              // The TV goes on from here; this Player pauses once the TV took it. Nothing played yet: as the address says.
+              <SendToTvButton video={v} class="tvb np-tv" at={() => ctl.current?.position() ?? t} onPress={() => ctl.current?.focus()} onSent={() => ctl.current?.hold()} />
+            )}
             <span class="mono dim">{fmtDuration(v.durationS)}</span>
             <button class={`btn small lyricsbtn${drawer ? " on" : ""}`} aria-pressed={drawer} aria-controls="lyrbody" title="Lyrics drawer (y while the Player has focus)" onClick={() => (drawer ? closeDrawer() : (setDrawer(true), setFocusDrawer(true)))}>
               Lyrics

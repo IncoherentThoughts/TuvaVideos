@@ -43,6 +43,10 @@ const inFullscreen = () => !!document.fullscreenElement?.hasAttribute("data-fs-h
 
 export interface PlayerCtl {
   time(): number;
+  /** Where the Video is, or null while its Copy is not yet loaded. */
+  position(): number | null;
+  /** Pause, also a Copy still loading or waited for (Send to TV: the Video went on elsewhere). Studio playback stops too. */
+  hold(): void;
   seekTo(t: number): void;
   say(text: string): void;
   focus(): void;
@@ -369,6 +373,11 @@ export function Player({ video, startT, chapters, onStep, onAddChapter, onChapte
   if (ctl)
     ctl.current = {
       time: () => vid.current?.currentTime ?? time,
+      position: () => (session.started && vid.current && vid.current.readyState > 0 ? vid.current.currentTime : null),
+      hold: () => {
+        session.hold();
+        if (studioOn.current) void closeStudioRef.current();
+      },
       seekTo: (t) => seekTo(t),
       say: (text) => say(text, 2200),
       focus: refocus,

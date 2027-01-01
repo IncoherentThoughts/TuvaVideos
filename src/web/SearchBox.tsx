@@ -5,8 +5,9 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeHtml, highlightHtml } from "../shared/fold";
 import { filterSlot, hasVideoFilters, isFilterToken, parseQuery } from "../shared/filters";
 import { defaultLibraryState, libraryQuery } from "../shared/libraryView";
-import type { SearchResponse, SearchRow } from "../shared/types";
-import { api } from "./data";
+import type { SearchResponse, SearchRow, VideoDto } from "../shared/types";
+import { api, useStore } from "./data";
+import { SendToTvButton } from "./sendToTv";
 import { SEARCH_ID, releaseSearch } from "./keys";
 import { savePlayingFrom } from "./playingFrom";
 import { openLyrics } from "./lyricsNav";
@@ -26,7 +27,7 @@ const H = (text: string, needle: string) => ({ dangerouslySetInnerHTML: { __html
 
 // Only ↑/↓ choose the row Enter opens; the pointer just hovers (CSS), so a dropdown opening under a resting or
 // jittering pointer can never turn Enter into "open this row".
-function RowView({ row, needle, on, idx, pick }: { row: SearchRow; needle: string; on: boolean; idx: number; pick: () => void }) {
+function RowView({ row, needle, on, idx, pick, video }: { row: SearchRow; needle: string; on: boolean; idx: number; pick: () => void; /** A Video or Chapter row's Video, for Send to TV. */ video?: VideoDto }) {
   const common = { class: `r${on ? " on" : ""}`, "data-idx": idx, role: "option" as const, "aria-selected": on, onMouseDown: (e: MouseEvent) => e.preventDefault(), onClick: pick };
   switch (row.kind) {
     case "video":
@@ -35,6 +36,7 @@ function RowView({ row, needle, on, idx, pick }: { row: SearchRow; needle: strin
           <span class="nm" {...H(row.title, needle)} />
           <span class="typ video">video{row.durationS != null ? ` · ${fmtDuration(row.durationS)}` : ""}{row.available ? "" : " · unavailable"}</span>
           {row.songs.length > 0 && <span class={`by${row.songSuggested ? " sug" : ""}`}><NoteIcon /> {row.songs.join(", ")}{row.songSuggested && <i class="sugmark">suggested</i>}</span>}
+          {video && <SendToTvButton video={video} class="tvb" at={() => null} />}
         </div>
       );
     case "chapter":
@@ -42,6 +44,7 @@ function RowView({ row, needle, on, idx, pick }: { row: SearchRow; needle: strin
         <div {...common}>
           <span class="nm" dangerouslySetInnerHTML={{ __html: `${highlightHtml(row.videoTitle, needle)} › ${highlightHtml(row.title, needle)}` }} />
           <span class="typ chapter">chapter · {fmtDuration(row.startS)}</span>
+          {video && <SendToTvButton video={video} class="tvb" at={() => row.startS} />}
         </div>
       );
     case "artist":
@@ -88,6 +91,8 @@ export function SearchBox() {
   const [note, setNote] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const dd = useRef<HTMLDivElement>(null);
+  const { videos } = useStore();
+  const byId = useMemo(() => new Map((videos ?? []).map((v) => [v.id, v])), [videos]);
 
   const parsed = useMemo(() => parseQuery(q), [q]);
   const flat = useMemo(() => (res ? res.groups.flatMap((g) => g.rows) : []), [res]);
@@ -279,7 +284,19 @@ export function SearchBox() {
         <kbd>/</kbd>
       </span>
       {showDd && (
-        <div class="dd" id="results" role="listbox" ref={dd}>
+        <div
+          class="dd"
+          id="results"
+          role="listbox"
+          ref={dd}
+          onKeyDown={(e) => {
+            // from a row's Send to TV button (Tab from the box): these keys are still the box's
+            if (e.key !== "Escape" && e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.stopPropagation();
+            document.getElementById(SEARCH_ID)?.focus();
+            onKeyDown(e);
+          }}
+        >
           <div class="dd-head">
             {!pills.length && !parsed.text.includes("#") && <span>narrow with #songs #videos #artists #tracks #albums #lyrics</span>}
             <span class="n">{res ? `${total} result${total === 1 ? "" : "s"}` : "…"}</span>
@@ -304,7 +321,8 @@ export function SearchBox() {
               {g.rows.map((row) => {
                 idx++;
                 const i = idx;
-                return <RowView key={`${row.kind}${row.id}`} row={row} needle={res.needle} idx={i} on={i === hi} pick={() => openRow(row)} />;
+                const vid = row.kind === "video" ? row.id : row.kind === "chapter" ? row.videoId : null;
+                return <RowView key={`${row.kind}${row.id}`} row={row} needle={res.needle} idx={i} on={i === hi} pick={() => openRow(row)} video={vid ? byId.get(vid) : undefined} />;
               })}
               {g.total > g.rows.length && <div class="more">… {g.total - g.rows.length} more; add #{g.key} to see up to 40</div>}
             </div>

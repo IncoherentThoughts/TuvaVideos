@@ -431,3 +431,16 @@ For the browser; never answered for a request the Library Server passed in.
 - A Video the loaded library does not have makes the app read the library again first.
 - No key press is needed to start: the TV platforms allow it (the Google TV shell sets `setMediaPlaybackRequiresUserGesture(false)`). No shell changes.
 - Not yet verified on hardware: a send while the TV's own screensaver is up. A shell the screensaver stops or hides is not connected meanwhile.
+
+### 12.5 The button (#364)
+
+The browser's half: one button with one icon (a TV with a play triangle), shown only while some connected TV can play the Video.
+
+- **Which TVs**: a TV here needs a Copy that plays on this Mac (`available`; a Home Server Copy does not count); a Home Server TV needs a usable Copy there (`homeCopies`, also when the Video is on this Mac too). None: no button. The 409 of §12.3 is the backstop.
+- **On cards** (Library, results page, Favorites Videos and Chapters): bottom left of the poster, on hover and on keyboard focus (always on a screen with no hover), reached with Tab from the focused card. A press never opens the card and leaves Playing from alone.
+- **In the search dropdown**: on a hovered or chosen Video or Chapter row; Tab from the box reaches the chosen row's.
+- **In the Player view**: beside the folder icon, also when that one is hidden; not on the Not on this machine panel. It sends the current position and pauses this Player (Studio playback stops) once the send succeeded.
+- **Start**: a card sends null (Resume); a Chapter, or a result reached through a Chapter, sends its start.
+- **One TV**: a press sends at once. **Several**: a menu of names, with each Mac's name when they are on two servers.
+- **Feedback**: a toast, "Playing on Samsung TV", or the server's error; a failed send re-reads the list.
+- **The list**: one poll of `GET /api/send-to-tv` for the page, every 5 s while the tab is visible, none while it is hidden, and again when it is shown.

@@ -21,6 +21,7 @@ import { RowPromptHost } from "./ProposedRows";
 import { EditsView, ShelvedDrawer, UndoToastView } from "./History";
 import { DownloadDialogHost } from "./downloader/DownloadDialog";
 import { ResumeBar } from "./downloader/ResumeBar";
+import { TvToast } from "./sendToTv";
 
 function App() {
   const loc = useLocation();
@@ -52,6 +53,7 @@ function App() {
       </main>
       <ShelvedDrawer />
       <UndoToastView />
+      <TvToast />
       <DownloadDialogHost />
     </>
   );

@@ -165,6 +165,7 @@ export class PlaybackSession {
    */
   private plays = false
   private pend: Pending = { at: 0, play: true, announce: false }
+  private held = false
   private isStarted = false
   private polled: VideoDto | null = null // the Video `open` or `copiesChanged` last saw
   private readonly resumeClock = new ResumeClock(RESUME_INTERVAL_MS)
@@ -176,7 +177,10 @@ export class PlaybackSession {
   private wroteAt = Number.NEGATIVE_INFINITY
   private readonly onMeta = () => this.metadata()
   private readonly onError = () => void this.mediaError()
-  private readonly onPlay = () => void (this.plays = true)
+  private readonly onPlay = () => {
+    this.plays = true
+    this.held = false
+  }
   // a "pause" an engine fires with its error already set is the error's, not the user's
   private readonly onPause = () => void (this.el?.error ? null : (this.plays = false))
 
@@ -244,6 +248,7 @@ export class PlaybackSession {
   open(video: VideoDto, start: (copy: CopyDto | null) => { at: number; announce?: boolean }, play = true) {
     this.video = video
     this.polled = video
+    this.held = false
     const c = this.rules.best(video, new Set())
     if (!c) return this.set({ hold: start(null).at, phase: "unavailable" })
     const { at, announce } = start(c)
@@ -401,7 +406,7 @@ export class PlaybackSession {
     if (!this.el) return null
     if (token != null && !this.isCurrent(token)) return null
     const tk = token ?? this.begin(t.copyId)
-    this.pend = { at: t.at, play: t.play, announce: t.announce ?? false }
+    this.pend = { at: t.at, play: t.play && !this.held, announce: t.announce ?? false }
     this.isStarted = false
     this.set({ copyId: t.copyId, shownId: t.copyId, keyframes: null })
     this.load(tk, t)
@@ -419,6 +424,14 @@ export class PlaybackSession {
     }
     const id = this.s.copyId
     if (t.keyframes === "poll" && id != null) void this.pollKeyframes(id, token)
+  }
+
+  /** Pause and stay paused: a load still on its way does not start playing. The next play or `open` ends it. */
+  hold() {
+    this.held = true
+    this.play0 = false
+    this.pend.play = false
+    this.el?.pause()
   }
 
   /** Where the next metadata starts and whether it plays (a retry or a new element keeps the place). */

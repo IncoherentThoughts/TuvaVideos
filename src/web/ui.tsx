@@ -319,3 +319,13 @@ export const REPEAT_ICON = (
     <path d="M21 13v1a4 4 0 0 1-4 4H3" />
   </svg>
 );
+
+/** Send to TV: a TV with a play triangle. */
+export function TvIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2.5" y="4" width="19" height="13" rx="2" />
+      <path d="M8 21h8M10.2 7.8v5.4l4.6-2.7z" />
+    </svg>
+  );
+}

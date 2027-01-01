@@ -19,6 +19,7 @@ import { useWindowed } from "./windowed";
 import { useRestoreScroll } from "./scrollKeep";
 import { CardDownload } from "./cardDownload";
 import { hasSourceId } from "./cardDownloadState";
+import { SendToTvButton } from "./sendToTv";
 import { FirstLaunchPanel, NoRootBar, useOnboarding } from "./Onboarding";
 import { openSignIn } from "./Account";
 import { useSession } from "./session";
@@ -38,13 +39,16 @@ export function Card({ v, onOpen, titleHtml, why, startS }: { v: VideoDto; onOpe
   // #159: Shelved edits not looked at yet: a small dot before the title (the corners are §7.1's and #158's).
   const shelfNew = hasUnseenShelved(useUnseenShelved(), v.id);
   return (
-    <Link href={playHref(v.id, startS)} class={`card${notHere ? " nothere" : ""}${onHome ? " onhome" : ""}${unshared ? " unshared" : ""}`} data-item="" data-id={v.id} data-fav-kind="video" onClickCapture={(e: MouseEvent) => !(e.target as Element).closest?.(".cdl") && onOpen()}>
+    <Link href={playHref(v.id, startS)} class={`card${notHere ? " nothere" : ""}${onHome ? " onhome" : ""}${unshared ? " unshared" : ""}`} data-item="" data-id={v.id} data-fav-kind="video" onClickCapture={(e: MouseEvent) => !(e.target as Element).closest?.(".cdl, .tvb") && onOpen()}>
       <Poster video={v} dur />
       {/* downloader-spec §8: a downloadable Video's corner is the download button and its states; hash-only keeps the mark. */}
       {notHere && (hasSourceId(v) ? <CardDownload video={v} /> : <NotHereMark />)}
       {onHome && <HomeMark server={v.home?.server} />}
       {onHome && <CardDownload video={v} />}
       {unshared && <UnsharedMark />}
+      <div class="card-tv">
+        <SendToTvButton video={v} class="tvb" at={() => startS ?? null} />
+      </div>
       <div class="ttl">
         {shelfNew && <span class="shelf-dot" title="Shelved edits you have not looked at (History tab on the Video)" />}
         {v.favoritedAt && <FavoriteBadge />}

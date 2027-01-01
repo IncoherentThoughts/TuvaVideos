@@ -177,7 +177,7 @@ html[data-theme="mecha-no-onna"] :is(.page, .np-main)::after {
 html[data-theme="mecha-no-onna"] .controls .sep { background: var(--look-hairline); }
 
 /* ---- fields: dark wells, sand when focused ---- */
-html[data-theme="mecha-no-onna"] :is(.search, .qin, .merge input, .pk-in, .st-find input, .au-name input, .lyr-ta, .arow .nm-in, .chtime-in, .chtitle-in, .title-edit) {
+html[data-theme="mecha-no-onna"] :is(.search, .qin, .merge input, .pk-in, .st-find input, .au-name input, .lyr-ta, .artcard .nm-in, .chtime-in, .chtitle-in, .title-edit) {
   background-color: var(--look-field);
   border-color: var(--look-hairline);
   border-radius: var(--look-field-radius);
@@ -215,8 +215,8 @@ html[data-theme="mecha-no-onna"] .thumb { box-shadow: 0 0 0 1px var(--look-hairl
 html[data-theme="mecha-no-onna"] .card { border-radius: var(--look-radius); }
 html[data-theme="mecha-no-onna"] .card:focus-visible,
 html[data-theme="mecha-no-onna"] .card:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--look-quiet) 65%, transparent); background: color-mix(in srgb, var(--look-cream) 6%, transparent); }
-html[data-theme="mecha-no-onna"] :is(.frow, .arow):hover,
-html[data-theme="mecha-no-onna"] :is(.frow, .arow):focus-visible { background: var(--look-hover); }
+html[data-theme="mecha-no-onna"] .arow:hover,
+html[data-theme="mecha-no-onna"] .arow:focus-visible { background: var(--look-hover); }
 html[data-theme="mecha-no-onna"] :is(.r.on, .r:hover, .pk-row.on, .pk-row:hover, .menu button:hover, .menu button:focus-visible, .menu button.on, .merge .opt:hover, .copt:hover:not(:disabled), .plrow:hover) { background: var(--look-hover); }
 /* the one vermilion mark: the line that is playing */
 html[data-theme="mecha-no-onna"] .r.on { box-shadow: inset 3px 0 0 var(--look-mark); }

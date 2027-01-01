@@ -93,8 +93,12 @@ const cmpStr = (a: string, b: string) => a.localeCompare(b, undefined, { sensiti
 export type SortKeys = Pick<VideoDto, "viewCount" | "lastPlayedAt">;
 const liveKeys = (v: VideoDto): SortKeys => v;
 
-export function sortVideos(videos: VideoDto[], st: LibraryState, keys: (v: VideoDto) => SortKeys = liveKeys): VideoDto[] {
-  const sign = st.dir === "asc" ? 1 : -1;
+/** The fields of a Video (or of a Favorite Chapter standing in for one) that a sort reads. */
+export type Sortable = Pick<VideoDto, "id" | "title" | "durationS" | "addedAt" | "createdAt">;
+
+/** The Library's order, ties included: the Favorites page sorts by it too (listView.ts). */
+export function compareForSort(sort: SortKey, dir: "asc" | "desc", x: Sortable, y: Sortable, kx: SortKeys, ky: SortKeys): number {
+  const sign = dir === "asc" ? 1 : -1;
   const nullsLast = (a: number | string | null, b: number | string | null, cmp: (x: any, y: any) => number) => {
     if (a == null && b == null) return 0;
     if (a == null) return 1; // missing values go last in either direction
@@ -102,18 +106,18 @@ export function sortVideos(videos: VideoDto[], st: LibraryState, keys: (v: Video
     return sign * cmp(a, b);
   };
   const newestFirst = (a: string | null, b: string | null) => (a == null ? 1 : b == null ? -1 : a < b ? 1 : a > b ? -1 : 0);
-  const out = [...videos];
-  out.sort((x, y) => {
-    let c = 0;
-    if (st.sort === "title") c = sign * cmpStr(x.title, y.title);
-    else if (st.sort === "duration") c = nullsLast(x.durationS, y.durationS, (a, b) => a - b);
-    else if (st.sort === "played") c = nullsLast(keys(x).lastPlayedAt, keys(y).lastPlayedAt, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    // Views (the default): most watched first; the many unwatched Videos keep the date-added order, newest first.
-    else if (st.sort === "views") c = sign * (keys(x).viewCount - keys(y).viewCount) || newestFirst(x.addedAt ?? x.createdAt, y.addedAt ?? y.createdAt);
-    else c = nullsLast(x.addedAt ?? x.createdAt, y.addedAt ?? y.createdAt, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    return c || newestFirst(x.createdAt, y.createdAt) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0);
-  });
-  return out;
+  let c = 0;
+  if (sort === "title") c = sign * cmpStr(x.title, y.title);
+  else if (sort === "duration") c = nullsLast(x.durationS, y.durationS, (a, b) => a - b);
+  else if (sort === "played") c = nullsLast(kx.lastPlayedAt, ky.lastPlayedAt, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // Views (the default): most watched first; the many unwatched Videos keep the date-added order, newest first.
+  else if (sort === "views") c = sign * (kx.viewCount - ky.viewCount) || newestFirst(x.addedAt ?? x.createdAt, y.addedAt ?? y.createdAt);
+  else c = nullsLast(x.addedAt ?? x.createdAt, y.addedAt ?? y.createdAt, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return c || newestFirst(x.createdAt, y.createdAt) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0);
+}
+
+export function sortVideos(videos: VideoDto[], st: LibraryState, keys: (v: VideoDto) => SortKeys = liveKeys): VideoDto[] {
+  return [...videos].sort((x, y) => compareForSort(st.sort, st.dir, x, y, keys(x), keys(y)));
 }
 
 export const viewVideos = (videos: VideoDto[], st: LibraryState, keys?: (v: VideoDto) => SortKeys) => sortVideos(filterVideos(videos, st), st, keys);

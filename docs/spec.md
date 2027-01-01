@@ -321,17 +321,17 @@ Decided in #11 and #12 ([design-direction.md](design-direction.md)). Direction "
 
 Top tabs, in this order (§9, `src/web/TopBar.tsx`): **Now playing**, **Library**, **Songs**, **Artists**, **Favorites**. To their right in the top bar: the scan indicator while a scan runs, the search box, the TV button (tv-spec), the Rescan button, a **Random** button (a random Available Video, `r`), the account chip (sharing-spec §2.2) and the ⏻ quit button.
 
-**Artists tab**: every Artist with at least one Video (Mirror and Local), with Video count and the poster of their most recent Video; clicking opens the Library grid filtered to that Artist. Filter by name (folded, Latin or Cyrillic), by kind (all / archive / local); sort by name, Video count or latest Video; state in the query string (`/artists?q=&kind=&sort=&dir=`). Local Artists are marked and carry the "merge into…" action (§2.3). A Local Artist's name is edited in place (click it; `PATCH /api/artists/:id`); a Mirror Artist's name belongs to the archive and is not editable. The list fills the width as a multi-column grid. Mirror Artists with no Video are not listed.
+**Artists tab**: every Artist with at least one Video (Mirror and Local), in the Library's poster grid (§5.2): the poster of their most recent Video, the name, the Video count and the total views. Clicking opens the Library grid filtered to that Artist. Filter by name (folded, Latin or Cyrillic) and by kind (all / archive / local); sort by views (default, the sum over the Artist's Videos), date added (newest Video), name, duration (total), last played (latest) or Video count, added up in the browser from the loaded Videos; state in the query string (`/artists?q=&kind=&sort=&dir=`). Local Artists are marked and carry the Repoint action (sharing-spec §4.6). A Local Artist's name is edited in place (click it; `PATCH /api/artists/:id`); a Mirror Artist's name belongs to the archive and is not editable. Mirror Artists with no Video are not listed.
 
-**Songs tab** (`/songs`, `GET /api/songs`): every Mirror Song some Video or Chapter points at (confirmed or Suggested), with its English name, Video and Chapter counts, whether the archive holds lyrics for it, and the poster of its newest Video. Opening one follows the search dropdown's rule (§6.2): Now playing on the first Video performing it with the drawer open, else `/lyrics/:songId`. Filter by name, "with lyrics" only; sort by name, Videos, Chapters or latest Video; same multi-column grid.
+**Songs tab** (`/songs`, `GET /api/songs`): every Mirror Song some Video or Chapter points at (confirmed or Suggested), with its English name, Video and Chapter counts, whether the archive holds lyrics for it, and the poster of its newest Video. Opening one follows the search dropdown's rule (§6.2): Now playing on the first Video performing it with the drawer open, else `/lyrics/:songId`. Filter by name, "with lyrics" only; sort by name, Videos, Chapters or latest Video; multi-column list.
 
-**Favorites tab**: the same multi-column grid; filter by kind (Videos and Chapters / Videos / Chapters), Type, availability and title; sort by date starred (default, newest first), title, duration, date added or views (`/favorites?show=&type=&available=&q=&sort=&dir=`).
+**Favorites tab**: the Library's poster grid (§5.5); filter by kind (Videos and Chapters / Videos / Chapters), Type, availability and title; sort as in the Library, by views (default, most watched first), date added, title, duration or last played, or by date starred (`/favorites?show=&type=&available=&q=&sort=&dir=`).
 
 ### 5.2 Library
 
 Full-bleed poster grid. Card: Thumbnail with duration in the corner; title with inline favorite badge; tint tags (Type first, then Artists); a smaller second row of quality tags (short side, colour-coded: 4K purple, 1080 green, 720 blue, 480 yellow, lower orange) and the Copy count when above 1; meta row of availability icon (external or unavailable only; a local Copy shows none), chapter count and view count (each only when above 0).
 
-**Filters**: chips for Type (song / concert / interview / other), Availability (available only / all) and Favorites; Artist filter set from the Artists tab or a search filter. **Sort**: views, title, duration, date added, last played; default views, most watched first, with unwatched Videos in date-added order, newest first. Filter and sort state live in the URL query so a reload keeps them. The grid, the Favorites list and the Artists tab are keyboard-walkable: arrows move focus, Enter opens, `f` toggles Favorite on the focused card or row.
+**Filters**: chips for Type (song / concert / interview / other), Availability (available only / all) and Favorites; Artist filter set from the Artists tab or a search filter. **Sort**: views, title, duration, date added, last played; default views, most watched first, with unwatched Videos in date-added order, newest first. Filter and sort state live in the URL query so a reload keeps them. The Library, Favorites and Artists grids are keyboard-walkable: arrows move focus, Enter opens, `f` toggles Favorite on the focused card.
 
 A Video's index row carries its linked Song's name and English name after the titles (+3, like an English title), so a Song search lists the Videos linked to it, confirmed or Suggested; Video rows and Library cards show the Song as a tag, dashed with a "suggested" mark while the link is only Suggested.
 
@@ -359,10 +359,10 @@ Which Song the drawer shows: the current Chapter's Song (the Chapter the playhea
 
 ### 5.5 Favorites
 
-One dense list (not grid cards) of Videos and Chapters ordered by `favorited_at`, newest first, with a chip to show Videos / Chapters / both. Favorites is a Playing-from list.
+One poster grid, laid out and windowed like the Library's (§5.2), of Favorite Videos and Chapters, with a chip to show Videos / Chapters / both. A Chapter sorts by its Video's values and its own title; ties order as in the Library. Favorites is a Playing-from list, in the order shown.
 
-- **Video row**: poster, title, duration, Type and Artist tags, availability icon.
-- **Chapter row** (more compact): the parent Video's thumbnail showing the strip frame at the Chapter's time, the Chapter title, then the parent Video's title in `--fg2`; **under the thumbnail a slim progress bar in the accent colour with a small gold (`--t3`) marker at the Chapter's position** within the Video. Opening it plays the Video from that Chapter.
+- **Video card**: the Library's own card, with its marks, tags and download button. The right-click menu has no Delete here.
+- **Chapter card** (the same size): the strip frame at the Chapter's time (the Video's poster when it has no strip), a slim progress bar in the accent colour with a small gold (`--t3`) marker at the Chapter's position within the Video, the Chapter title, the Video's title in `--fg2`, and a "chapter" mark with its start time. Opening it plays the Video from that Chapter.
 
 ### 5.6 Availability and brand
 
@@ -376,9 +376,9 @@ Laptop icon (green `--t4`) for a local Copy, external-drive icon (blue `--t6`) f
 | SearchBox + ResultsDropdown (groups, rows, filter chips) | TopBar |
 | Tag (tint / dashed Suggested), AvailabilityIcon, FavoriteBadge, Thumbnail (poster / strip-frame) | everywhere |
 | FilterChips, SortMenu | Library, Favorites |
-| VideoCard (grid) | Library |
-| FavoriteVideoRow, FavoriteChapterRow (with ChapterPositionBar) | Favorites |
-| ArtistRow (+ MergeInto) | Artists |
+| VideoCard (grid) | Library, Favorites |
+| ChapterCard (favorite, with ChapterPositionBar) | Favorites |
+| ArtistCard (+ RowActions) | Artists |
 | Player (video, Timeline with chapter ticks + hover frame, OSD, CopyPicker, PreparingOverlay, UnavailableOverlay) | Now playing |
 | VideoHeader (editable Title, TypeMenu, SongRow, ArtistChipEditor with CreateLocalArtist) | Now playing |
 | ChapterStrip + ChapterCard (view / edit modes, Suggested actions, ConfirmAll) | Now playing |
